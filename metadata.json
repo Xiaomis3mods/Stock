@@ -1,0 +1,6 @@
+{
+  "name": "Mercadito",
+  "description": "Gestión local de inventarios, ventas, mermas, ganancias y reportes diarios en PDF para tu mercado, sin inicio de sesión.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

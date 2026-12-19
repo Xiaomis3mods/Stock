@@ -1,0 +1,299 @@
+package com.example.data
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.TypeConverter
+import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
+
+class MarketConverters {
+    @TypeConverter
+    fun fromMovementType(value: MovementType): String = value.name
+
+    @TypeConverter
+    fun toMovementType(value: String): MovementType =
+        runCatching { MovementType.valueOf(value) }.getOrDefault(MovementType.ADJUSTMENT_OUT)
+
+    @TypeConverter
+    fun fromUserRole(value: UserRole): String = value.name
+
+    @TypeConverter
+    fun toUserRole(value: String): UserRole =
+        runCatching { UserRole.valueOf(value) }.getOrDefault(UserRole.CASHIER)
+}
+
+@Dao
+interface CategoryDao {
+    @Query("SELECT * FROM categories ORDER BY name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getAll(): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE LOWER(name) = LOWER(:name) LIMIT 1")
+    suspend fun getByName(name: String): CategoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(category: CategoryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(categories: List<CategoryEntity>)
+
+    @Update
+    suspend fun update(category: CategoryEntity)
+
+    @Delete
+    suspend fun delete(category: CategoryEntity)
+
+    @Query("DELETE FROM categories")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ProductDao {
+    @Query("SELECT * FROM products ORDER BY name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<ProductEntity>>
+
+    @Query("SELECT * FROM products ORDER BY id ASC")
+    suspend fun getAll(): List<ProductEntity>
+
+    @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): ProductEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(product: ProductEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(products: List<ProductEntity>)
+
+    @Update
+    suspend fun update(product: ProductEntity)
+
+    @Query("UPDATE products SET category = :newName WHERE category = :oldName")
+    suspend fun renameCategory(oldName: String, newName: String)
+
+    @Delete
+    suspend fun delete(product: ProductEntity)
+
+    @Query("DELETE FROM products")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface MovementDao {
+    @Query("SELECT * FROM movements ORDER BY timestamp DESC")
+    fun observeAll(): Flow<List<MovementEntity>>
+
+    @Query("SELECT * FROM movements ORDER BY timestamp ASC")
+    suspend fun getAll(): List<MovementEntity>
+
+    @Query("SELECT * FROM movements WHERE dateKey = :dateKey ORDER BY timestamp DESC")
+    fun observeByDate(dateKey: String): Flow<List<MovementEntity>>
+
+    @Query("SELECT * FROM movements WHERE dateKey = :dateKey ORDER BY timestamp DESC")
+    suspend fun getByDate(dateKey: String): List<MovementEntity>
+
+    @Query("SELECT * FROM movements WHERE dateKey BETWEEN :startKey AND :endKey ORDER BY timestamp ASC")
+    fun observeBetweenDates(startKey: String, endKey: String): Flow<List<MovementEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(movement: MovementEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(movements: List<MovementEntity>)
+
+    @Query("UPDATE movements SET category = :newName WHERE category = :oldName")
+    suspend fun renameCategory(oldName: String, newName: String)
+
+    @Delete
+    suspend fun delete(movement: MovementEntity)
+
+    @Query("DELETE FROM movements")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface UserDao {
+    @Query("SELECT * FROM users ORDER BY role ASC, displayName COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<UserEntity>>
+
+    @Query("SELECT * FROM users ORDER BY role ASC, id ASC")
+    suspend fun getAll(): List<UserEntity>
+
+    @Query("SELECT * FROM users WHERE LOWER(username) = LOWER(:username) LIMIT 1")
+    suspend fun getByUsername(username: String): UserEntity?
+
+    @Query("SELECT * FROM users WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): UserEntity?
+
+    @Query("SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND isActive = 1")
+    suspend fun countActiveAdmins(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(user: UserEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(users: List<UserEntity>)
+
+    @Update
+    suspend fun update(user: UserEntity)
+
+    @Delete
+    suspend fun delete(user: UserEntity)
+
+    @Query("DELETE FROM users")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface CashClosureDao {
+    @Query("SELECT * FROM cash_closures ORDER BY closedAt DESC")
+    fun observeAll(): Flow<List<CashClosureEntity>>
+
+    @Query("SELECT * FROM cash_closures ORDER BY closedAt ASC")
+    suspend fun getAll(): List<CashClosureEntity>
+
+    @Query("SELECT * FROM cash_closures WHERE dateKey = :dateKey ORDER BY closedAt DESC")
+    suspend fun getByDate(dateKey: String): List<CashClosureEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(closure: CashClosureEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(closures: List<CashClosureEntity>)
+
+    @Query("DELETE FROM cash_closures")
+    suspend fun deleteAll()
+}
+
+@androidx.room.Database(
+    entities = [
+        CategoryEntity::class,
+        ProductEntity::class,
+        MovementEntity::class,
+        UserEntity::class,
+        CashClosureEntity::class
+    ],
+    version = 3,
+    exportSchema = false
+)
+@androidx.room.TypeConverters(MarketConverters::class)
+abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
+    abstract fun categoryDao(): CategoryDao
+    abstract fun productDao(): ProductDao
+    abstract fun movementDao(): MovementDao
+    abstract fun userDao(): UserDao
+    abstract fun cashClosureDao(): CashClosureDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: MercaditoDatabase? = null
+
+        private fun seedCategories(db: SupportSQLiteDatabase) {
+            MarketCatalog.categories.forEach { catName ->
+                db.execSQL(
+                    "INSERT OR IGNORE INTO categories (name) VALUES (?)",
+                    arrayOf(catName)
+                )
+            }
+        }
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `categories` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_categories_name` ON `categories` (`name`)"
+                )
+                seedCategories(db)
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `movements` ADD COLUMN `performedBy` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `users` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `username` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `passwordHash` TEXT NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_users_username` ON `users` (`username`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cash_closures` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `dateKey` TEXT NOT NULL,
+                        `startedAt` INTEGER NOT NULL,
+                        `closedAt` INTEGER NOT NULL,
+                        `closedByUserId` INTEGER,
+                        `closedByName` TEXT NOT NULL,
+                        `openingCash` REAL NOT NULL,
+                        `totalSales` REAL NOT NULL,
+                        `totalCost` REAL NOT NULL,
+                        `totalShrinkage` REAL NOT NULL,
+                        `netProfit` REAL NOT NULL,
+                        `saleTicketsCount` INTEGER NOT NULL,
+                        `saleItemsCount` INTEGER NOT NULL,
+                        `unitsSold` REAL NOT NULL,
+                        `expectedCash` REAL NOT NULL,
+                        `countedCash` REAL,
+                        `difference` REAL NOT NULL,
+                        `breakdownJson` TEXT NOT NULL,
+                        `note` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cash_closures_dateKey` ON `cash_closures` (`dateKey`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cash_closures_closedAt` ON `cash_closures` (`closedAt`)"
+                )
+            }
+        }
+
+        private val INITIAL_CALLBACK = object : Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                super.onCreate(db)
+                seedCategories(db)
+            }
+        }
+
+        fun getInstance(context: android.content.Context): MercaditoDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: androidx.room.Room.databaseBuilder(
+                    context.applicationContext,
+                    MercaditoDatabase::class.java,
+                    "mercadito_local.db"
+                )
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addCallback(INITIAL_CALLBACK)
+                    .build()
+                    .also { INSTANCE = it }
+            }
+        }
+    }
+}

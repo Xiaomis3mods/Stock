@@ -1,0 +1,1215 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AssignmentTurnedIn
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Percent
+import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.ProductEntity
+import com.example.ui.MercaditoUiState
+import com.example.ui.components.EmptyMarketState
+import com.example.ui.theme.MercaditoTokens
+import com.example.util.FormatUtils
+import com.example.util.categoryVisual
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PosScreen(
+    state: MercaditoUiState,
+    isAdmin: Boolean,
+    activeUserName: String,
+    cartQuantities: Map<Long, Double>,
+    cartDiscount: Double,
+    cartNote: String,
+    selectedCategory: String,
+    searchQuery: String,
+    sortByPrice: Boolean,
+    onCategorySelect: (String) -> Unit,
+    onSearchChange: (String) -> Unit,
+    onToggleSort: () -> Unit,
+    onProductTap: (ProductEntity) -> Unit,
+    onAdjustCartQty: (ProductEntity, Double) -> Unit,
+    onRemoveFromCart: (Long) -> Unit,
+    onSetDiscount: (Double) -> Unit,
+    onSetNote: (String) -> Unit,
+    onClearCart: () -> Unit,
+    onCheckout: () -> Unit,
+    onAddNewProduct: () -> Unit,
+    onOpenCashClosure: () -> Unit,
+    onLogout: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sym = state.settings.currencySymbol
+    val ext = MercaditoTokens.colors
+    var showMobileTicketSheet by remember { mutableStateOf(false) }
+    var showDiscountDialog by remember { mutableStateOf(false) }
+    var showCancelSaleDialog by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
+
+    val cartLines = remember(state.products, cartQuantities) {
+        val byId = state.products.associateBy { it.id }
+        cartQuantities.entries.mapNotNull { (id, qty) ->
+            byId[id]?.let { it to qty }
+        }
+    }
+    val rawSubtotal = cartLines.sumOf { (p, q) -> p.salePrice * q }
+    val safeDiscount = cartDiscount.coerceIn(0.0, rawSubtotal)
+    val finalTotal = (rawSubtotal - safeDiscount).coerceAtLeast(0.0)
+    val estimatedCost = cartLines.sumOf { (p, q) -> p.costPrice * q }
+    val estimatedProfit = finalTotal - estimatedCost
+    val totalUnitsInCart = cartLines.sumOf { it.second }
+
+    val visibleProducts = remember(state.products, selectedCategory, searchQuery, sortByPrice) {
+        val filtered = state.products.filter { p ->
+            val matchCat = selectedCategory == "Todas" || p.category == selectedCategory
+            val matchQuery = searchQuery.isBlank() ||
+                p.name.contains(searchQuery, ignoreCase = true) ||
+                p.category.contains(searchQuery, ignoreCase = true)
+            matchCat && matchQuery
+        }
+        if (sortByPrice) filtered.sortedBy { it.salePrice }
+        else filtered.sortedBy { it.name.lowercase() }
+    }
+    val categories = listOf("Todas") + state.categoryNames
+
+    if (showDiscountDialog) {
+        var discountInput by remember {
+            mutableStateOf(if (cartDiscount > 0) FormatUtils.quantity(cartDiscount) else "")
+        }
+        var noteInput by remember { mutableStateOf(cartNote) }
+        AlertDialog(
+            onDismissRequest = { showDiscountDialog = false },
+            title = { Text(if (isAdmin) "Descuento y nota del ticket" else "Nota del ticket") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isAdmin) {
+                        OutlinedTextField(
+                            value = discountInput,
+                            onValueChange = { discountInput = it },
+                            label = { Text("Descuento ($sym)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        label = { Text("Cliente o nota (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isAdmin) {
+                            val parsed = FormatUtils.parseDecimalInput(discountInput) ?: 0.0
+                            onSetDiscount(parsed)
+                        }
+                        onSetNote(noteInput)
+                        showDiscountDialog = false
+                    }
+                ) { Text("Aplicar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscountDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("¿Cerrar sesión?") },
+            text = {
+                Text("Hay productos en el ticket actual. Si sales ahora, el ticket pendiente se cancelará sin descontar inventario.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutDialog = false
+                        onLogout()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.merma, contentColor = Color.White)
+                ) { Text("Salir") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showCancelSaleDialog) {
+        AlertDialog(
+            onDismissRequest = { showCancelSaleDialog = false },
+            title = { Text("¿Cancelar venta actual?") },
+            text = {
+                Text(
+                    "Se vaciará el ticket con ${cartLines.size} producto(s) (${FormatUtils.currency(finalTotal, sym)}) sin descontar existencias del inventario."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearCart()
+                        showCancelSaleDialog = false
+                        showMobileTicketSheet = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.merma,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_cancel_sale_button")
+                ) {
+                    Text("Cancelar venta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelSaleDialog = false }) {
+                    Text("Seguir vendiendo")
+                }
+            }
+        )
+    }
+
+    if (showMobileTicketSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMobileTicketSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+        ) {
+            TicketPanelContent(
+                cartLines = cartLines,
+                rawSubtotal = rawSubtotal,
+                discount = safeDiscount,
+                total = finalTotal,
+                estimatedProfit = estimatedProfit,
+                currencySymbol = sym,
+                note = cartNote,
+                compact = false,
+                isAdmin = isAdmin,
+                onAdjustQty = onAdjustCartQty,
+                onRemove = onRemoveFromCart,
+                onOpenDiscount = { showDiscountDialog = true },
+                onRequestCancel = { showCancelSaleDialog = true },
+                onCheckout = {
+                    onCheckout()
+                    showMobileTicketSheet = false
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(520.dp)
+            )
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        val isTerminalWide = maxWidth >= 640.dp || maxWidth > maxHeight
+        val isShortHeight = maxHeight < 480.dp
+
+        if (isTerminalWide) {
+            val ticketWidth = when {
+                maxWidth < 720.dp -> 212.dp
+                maxWidth < 920.dp -> 248.dp
+                else -> 296.dp
+            }
+            val categoryWidth = when {
+                maxWidth < 720.dp -> 108.dp
+                maxWidth < 920.dp -> 128.dp
+                else -> 152.dp
+            }
+            val gridColumns = when {
+                maxWidth >= 1040.dp -> 4
+                maxWidth >= 760.dp -> 3
+                else -> 2
+            }
+
+            // 3-pane Touch POS layout occupying full width on landscape phones, tablets and laptops
+            Row(modifier = Modifier.fillMaxSize()) {
+                // LEFT PANE: Active Ticket / Cart
+                TicketPanelContent(
+                    cartLines = cartLines,
+                    rawSubtotal = rawSubtotal,
+                    discount = safeDiscount,
+                    total = finalTotal,
+                    estimatedProfit = estimatedProfit,
+                    currencySymbol = sym,
+                    note = cartNote,
+                    compact = isShortHeight,
+                    isAdmin = isAdmin,
+                    onAdjustQty = onAdjustCartQty,
+                    onRemove = onRemoveFromCart,
+                    onOpenDiscount = { showDiscountDialog = true },
+                    onRequestCancel = { showCancelSaleDialog = true },
+                    onCheckout = onCheckout,
+                    modifier = Modifier
+                        .width(ticketWidth)
+                        .fillMaxHeight()
+                        .background(ext.cardSurface)
+                )
+                VerticalDivider(color = ext.cardBorder)
+
+                // MIDDLE PANE: Vertical Category Buttons + Cash Closure + Logout
+                Column(
+                    modifier = Modifier
+                        .width(categoryWidth)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "CATEGORÍAS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(categories) { cat ->
+                            val selected = selectedCategory == cat
+                            Surface(
+                                onClick = { onCategorySelect(cat) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else ext.cardSurface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else ext.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = cat,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenCashClosure,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("pos_cash_closure_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.AssignmentTurnedIn,
+                                contentDescription = "Cerrar caja",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Cerrar caja",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (!isAdmin) {
+                        Surface(
+                            onClick = {
+                                if (cartLines.isNotEmpty()) showLogoutDialog = true else onLogout()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = ext.cardSurface,
+                            border = BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("pos_logout_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = "Salir",
+                                    tint = ext.mutedText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Salir",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                VerticalDivider(color = ext.cardBorder)
+
+                // RIGHT PANE: Search + Tile Grid
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 10.dp, vertical = if (isShortHeight) 8.dp else 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PosTopBar(
+                        searchQuery = searchQuery,
+                        sortByPrice = sortByPrice,
+                        onSearchChange = onSearchChange,
+                        onToggleSort = onToggleSort
+                    )
+                    PosProductGrid(
+                        products = visibleProducts,
+                        hasAnyProducts = state.products.isNotEmpty(),
+                        cartQuantities = cartQuantities,
+                        currencySymbol = sym,
+                        columns = gridColumns,
+                        compactTile = isShortHeight,
+                        isAdmin = isAdmin,
+                        onProductTap = onProductTap,
+                        onAddNewProduct = onAddNewProduct,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        } else {
+            // PHONE COMPACT POS: Header + Search + Horizontal Category Chips + 2-col Tile Grid + Bottom Ticket Bar
+            Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ext.cardSurface)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                            Text(
+                                text = "Caja · ${state.settings.businessName}",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isAdmin) "Admin: $activeUserName" else "Dependiente: $activeUserName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = onOpenCashClosure,
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .padding(vertical = 5.dp)
+                                    .testTag("pos_cash_closure_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.AssignmentTurnedIn,
+                                        contentDescription = "Cerrar caja",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Cerrar caja",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (!isAdmin) {
+                                IconButton(
+                                    onClick = {
+                                        if (cartLines.isNotEmpty()) showLogoutDialog = true else onLogout()
+                                    },
+                                    modifier = Modifier.testTag("pos_logout_button")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.Logout,
+                                        contentDescription = "Cambiar usuario / Salir",
+                                        tint = ext.mutedText
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    PosTopBar(
+                        searchQuery = searchQuery,
+                        sortByPrice = sortByPrice,
+                        onSearchChange = onSearchChange,
+                        onToggleSort = onToggleSort
+                    )
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        categories.forEach { cat ->
+                            val selected = selectedCategory == cat
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onCategorySelect(cat) },
+                                label = { Text(cat) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = ext.cardBorder)
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                ) {
+                    PosProductGrid(
+                        products = visibleProducts,
+                        hasAnyProducts = state.products.isNotEmpty(),
+                        cartQuantities = cartQuantities,
+                        currencySymbol = sym,
+                        columns = 2,
+                        compactTile = false,
+                        isAdmin = isAdmin,
+                        onProductTap = onProductTap,
+                        onAddNewProduct = onAddNewProduct,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Persistent Sticky Bottom Ticket Bar
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = { showMobileTicketSheet = true },
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pos_open_ticket_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ReceiptLong,
+                                    contentDescription = "Ver ticket",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = if (cartLines.isEmpty()) "Ticket vacío"
+                                        else "${cartLines.size} prod. (${FormatUtils.quantity(totalUnitsInCart)} u.)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.86f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = FormatUtils.currency(finalTotal, sym),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        if (cartLines.isNotEmpty()) {
+                            Surface(
+                                onClick = { showCancelSaleDialog = true },
+                                color = ext.merma.copy(alpha = 0.92f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .testTag("pos_cancel_sale_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Cancelar venta",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (cartLines.isEmpty()) showMobileTicketSheet = true
+                                else onCheckout()
+                            },
+                            enabled = cartLines.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                disabledContainerColor = Color.White.copy(alpha = 0.25f),
+                                disabledContentColor = Color.White.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("pos_checkout_button")
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Cobrar", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosTopBar(
+    searchQuery: String,
+    sortByPrice: Boolean,
+    onSearchChange: (String) -> Unit,
+    onToggleSort: () -> Unit
+) {
+    val ext = MercaditoTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = { Text("Buscar producto...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchChange("") }) {
+                        Icon(Icons.Rounded.Clear, contentDescription = "Limpiar")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                focusedContainerColor = ext.cardSurface,
+                unfocusedBorderColor = ext.cardBorder
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("pos_search_input")
+        )
+        Surface(
+            onClick = onToggleSort,
+            shape = RoundedCornerShape(12.dp),
+            color = if (sortByPrice) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, ext.cardBorder),
+            modifier = Modifier
+                .height(54.dp)
+                .testTag("pos_sort_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.SortByAlpha,
+                    contentDescription = "Ordenar productos",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (sortByPrice) "Precio" else "A-Z",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosProductGrid(
+    products: List<ProductEntity>,
+    hasAnyProducts: Boolean,
+    cartQuantities: Map<Long, Double>,
+    currencySymbol: String,
+    columns: Int,
+    compactTile: Boolean,
+    isAdmin: Boolean,
+    onProductTap: (ProductEntity) -> Unit,
+    onAddNewProduct: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (products.isEmpty()) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            EmptyMarketState(
+                title = if (!hasAnyProducts) "Sin productos disponibles" else "Sin productos en esta vista",
+                subtitle = if (!hasAnyProducts) {
+                    if (isAdmin) "Una vez añadidos, aparecerán aquí como botones grandes para cobrar con un solo toque."
+                    else "Pide al administrador que añada productos al inventario."
+                } else {
+                    "Prueba otra categoría o limpia la búsqueda."
+                },
+                actionLabel = if (!hasAnyProducts && isAdmin) "Añadir producto" else null,
+                onAction = if (!hasAnyProducts && isAdmin) onAddNewProduct else null
+            )
+        }
+        return
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 12.dp),
+        modifier = modifier
+    ) {
+        items(products, key = { it.id }) { product ->
+            PosProductTile(
+                product = product,
+                qtyInCart = cartQuantities[product.id] ?: 0.0,
+                currencySymbol = currencySymbol,
+                compact = compactTile,
+                onClick = { onProductTap(product) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PosProductTile(
+    product: ProductEntity,
+    qtyInCart: Double,
+    currencySymbol: String,
+    compact: Boolean,
+    onClick: () -> Unit
+) {
+    val ext = MercaditoTokens.colors
+    val visual = categoryVisual(product.category)
+    val inCart = qtyInCart > 0.0
+    val outOfStock = product.isOutOfStock
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = ext.cardSurface,
+        border = BorderStroke(
+            width = if (inCart) 2.dp else 1.dp,
+            color = when {
+                inCart -> MaterialTheme.colorScheme.primary
+                outOfStock -> ext.merma.copy(alpha = 0.4f)
+                else -> ext.cardBorder
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (compact) 108.dp else 128.dp)
+            .testTag("pos_tile_${product.id}")
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Bold accent header strip with stock pill anchored cleanly inside
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (outOfStock) {
+                                listOf(Color(0xFF8C97A6), Color(0xFF647182))
+                            } else {
+                                listOf(visual.tint, visual.tint.copy(alpha = 0.82f))
+                            }
+                        )
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    imageVector = visual.icon,
+                    contentDescription = product.category,
+                    tint = Color.White.copy(alpha = 0.22f),
+                    modifier = Modifier
+                        .size(if (compact) 36.dp else 44.dp)
+                        .align(Alignment.BottomEnd)
+                )
+                Text(
+                    text = product.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(end = if (inCart) 30.dp else 0.dp)
+                )
+                if (inCart) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = FormatUtils.quantity(qtyInCart),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                // Stock badge in its own clean pill so it never collides with the price
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            when {
+                                outOfStock -> ext.merma.copy(alpha = 0.85f)
+                                product.isLowStock -> ext.warning.copy(alpha = 0.88f)
+                                else -> Color.Black.copy(alpha = 0.26f)
+                            }
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (outOfStock) "Agotado"
+                        else "${FormatUtils.quantity(product.stock)} ${product.unit}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Full-width crisp white price footer (zero overlap)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = if (compact) 6.dp else 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = FormatUtils.currency(product.salePrice, currencySymbol),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TicketPanelContent(
+    cartLines: List<Pair<ProductEntity, Double>>,
+    rawSubtotal: Double,
+    discount: Double,
+    total: Double,
+    estimatedProfit: Double,
+    currencySymbol: String,
+    note: String,
+    compact: Boolean,
+    isAdmin: Boolean,
+    onAdjustQty: (ProductEntity, Double) -> Unit,
+    onRemove: (Long) -> Unit,
+    onOpenDiscount: () -> Unit,
+    onRequestCancel: () -> Unit,
+    onCheckout: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = MercaditoTokens.colors
+    Column(modifier = modifier) {
+        // Navy POS ticket header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.primary)
+                .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Column {
+                    Text(
+                        text = "Ticket actual",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    if (note.isNotBlank()) {
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (cartLines.isNotEmpty()) {
+                IconButton(onClick = onRequestCancel) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "Cancelar venta",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        // Line items
+        if (cartLines.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        Icons.Rounded.PointOfSale,
+                        contentDescription = null,
+                        tint = ext.mutedText.copy(alpha = 0.5f),
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Text(
+                        text = "Sin artículos todavía",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Toca cualquier producto para añadirlo al ticket.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 6.dp)
+            ) {
+                items(cartLines, key = { it.first.id }) { (product, qty) ->
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = product.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${FormatUtils.quantity(qty)} × ${FormatUtils.currency(product.salePrice, currencySymbol)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.mutedText
+                                )
+                            }
+                            Text(
+                                text = FormatUtils.currency(product.salePrice * qty, currencySymbol),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { onAdjustQty(product, -1.0) }) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "Restar 1", modifier = Modifier.size(18.dp))
+                                }
+                                Text(
+                                    text = FormatUtils.quantity(qty),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(onClick = { onAdjustQty(product, 1.0) }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Sumar 1", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            IconButton(onClick = { onRemove(product.id) }) {
+                                Icon(
+                                    Icons.Rounded.Clear,
+                                    contentDescription = "Quitar artículo",
+                                    tint = ext.merma,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = ext.cardBorder)
+                    }
+                }
+            }
+        }
+
+        // Totals + Discount + Big COBRAR button + Cancel sale button
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onOpenDiscount,
+                    shape = RoundedCornerShape(10.dp),
+                    color = ext.cardSurface,
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            if (isAdmin) Icons.Rounded.Percent else Icons.Rounded.EditNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when {
+                                !isAdmin -> if (note.isNotBlank()) "Editar nota" else "Nota"
+                                discount > 0 -> "-${FormatUtils.currency(discount, currencySymbol)}"
+                                else -> "Desc./Nota"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Text(
+                    text = FormatUtils.currency(rawSubtotal, currencySymbol),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ext.mutedText,
+                    maxLines = 1
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("TOTAL", style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
+                    if (isAdmin && cartLines.isNotEmpty() && !compact) {
+                        Text(
+                            text = "Ganancia: ${FormatUtils.currency(estimatedProfit, currencySymbol)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.positive,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Text(
+                    text = FormatUtils.currency(total, currencySymbol),
+                    style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1
+                )
+            }
+
+            Button(
+                onClick = onCheckout,
+                enabled = cartLines.isNotEmpty(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("ticket_checkout_button")
+            ) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("COBRAR VENTA", fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+
+            if (cartLines.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = onRequestCancel,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ext.merma.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.merma),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ticket_cancel_sale_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Cancelar venta", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+    }
+}

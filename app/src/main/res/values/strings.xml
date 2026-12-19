@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Mercadito</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_inventory">Inventario</string>
+    <string name="nav_reports">Reportes</string>
+    <string name="nav_business">Negocio</string>
+    <string name="default_business_name">Mi Mercado</string>
+    <string name="local_only_badge">100% local · Sin inicio de sesión</string>
+    <string name="export_pdf">Exportar PDF</string>
+    <string name="share_pdf">Compartir</string>
+    <string name="save_pdf">Guardar en dispositivo</string>
+    <string name="add_product">Nuevo producto</string>
+    <string name="quick_sell">Vender</string>
+    <string name="quick_restock">Surtir</string>
+    <string name="quick_shrinkage">Merma</string>
+    <string name="quick_reduce">Rebajar</string>
+    <string name="empty_inventory_title">Tu inventario está listo</string>
+    <string name="empty_inventory_subtitle">Agrega tu primer producto manualmente para empezar a controlar existencias, ventas, mermas y ganancias.</string>
+    <string name="empty_movements_title">Sin movimientos registrados</string>
+    <string name="empty_movements_subtitle">Registra una venta, entrada o merma para ver el resumen financiero del día.</string>
+</resources>
