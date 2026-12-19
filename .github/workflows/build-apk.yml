@@ -23,9 +23,16 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
-          api-level: 37
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
+
+      - name: Install Android 37 SDK components
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install "build-tools;36.0.0" "build-tools;37.0.0"
+          sdkmanager --install "platforms;android-37.0" || sdkmanager --install "platforms;android-37"
 
       - name: Prepare Gradle and signing keystore
         run: |
@@ -33,7 +40,7 @@ jobs:
             cp .env.example .env
           fi
           if [ -f debug.keystore.base64 ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
           elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey \
