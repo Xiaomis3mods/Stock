@@ -61,7 +61,7 @@ object SyncProtocol {
     const val SERVICE_TYPE = "_mercadito._tcp."
     const val DEFAULT_TCP_PORT = 47831
     const val UDP_DISCOVERY_PORT = 47832
-    const val MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+    const val MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 
     const val TYPE_BEACON = "BEACON"
     const val TYPE_DISCOVER = "DISCOVER"

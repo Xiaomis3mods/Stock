@@ -20,6 +20,7 @@ import com.example.data.MercaditoDatabase
 import com.example.data.MovementEntity
 import com.example.data.MovementType
 import com.example.data.OperationResult
+import com.example.data.PaymentMethod
 import com.example.data.ProductEntity
 import com.example.data.SettingsRepository
 import com.example.data.ThemeMode
@@ -27,6 +28,14 @@ import com.example.data.UnitEntity
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.pdf.PdfReportGenerator
+import com.example.printing.PairedBluetoothPrinter
+import com.example.printing.PrintResult
+import com.example.printing.PrinterConfig
+import com.example.printing.PrinterPreferences
+import com.example.printing.SaleTicketData
+import com.example.printing.SaleTicketItem
+import com.example.printing.TicketFormatter
+import com.example.printing.TicketPrinterManager
 import com.example.sync.DiscoveredPeer
 import com.example.sync.LocalWifiSyncManager
 import com.example.sync.SyncUiState
@@ -57,7 +66,9 @@ data class DailySummary(
     val restockCost: Double = 0.0,
     val saleCount: Int = 0,
     val shrinkageCount: Int = 0,
-    val movementCount: Int = 0
+    val movementCount: Int = 0,
+    val cashSales: Double = 0.0,
+    val transferSales: Double = 0.0
 ) {
     val profitMarginPercent: Double
         get() = if (salesRevenue > 0.0) (netProfit / salesRevenue) * 100.0 else 0.0
@@ -173,13 +184,18 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     private val database = MercaditoDatabase.getInstance(application)
     private val repository = MarketRepository(database)
     private val settingsRepository = SettingsRepository(application)
+    private val printerPreferences = PrinterPreferences(application)
 
     private val syncManager = LocalWifiSyncManager(
         context = application,
         businessNameProvider = { settingsRepository.settings.value.businessName },
         snapshotBuilder = {
             val currentSettings = settingsRepository.settings.value
-            val payload = repository.buildBackupPayload(currentSettings)
+            val payload = repository.buildBackupPayload(
+                settings = currentSettings,
+                context = getApplication(),
+                includePhotos = true
+            )
             BackupManager.exportToJson(payload) to currentSettings.businessUpdatedAt
         },
         snapshotApplier = { payloadJson, remoteBusinessUpdatedAt ->
@@ -188,7 +204,8 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             repository.mergeSyncPayload(
                 payload = parsed,
                 settingsRepository = settingsRepository,
-                remoteBusinessUpdatedAt = remoteBusinessUpdatedAt
+                remoteBusinessUpdatedAt = remoteBusinessUpdatedAt,
+                context = getApplication()
             )
         },
         onEventMessage = { message, isError ->
@@ -219,6 +236,26 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     val posCategory: StateFlow<String> = _posCategory.asStateFlow()
     val posSearch: StateFlow<String> = _posSearch.asStateFlow()
     val posSortByPrice: StateFlow<Boolean> = _posSortByPrice.asStateFlow()
+
+    // Payment method & split / tender / change state
+    private val _paymentMethod = MutableStateFlow(PaymentMethod.CASH)
+    private val _splitCashInput = MutableStateFlow("")
+    private val _splitTransferInput = MutableStateFlow("")
+    private val _cashTenderedInput = MutableStateFlow("")
+    private val _lastSaleTicket = MutableStateFlow<SaleTicketData?>(null)
+
+    val paymentMethod: StateFlow<PaymentMethod> = _paymentMethod.asStateFlow()
+    val splitCashInput: StateFlow<String> = _splitCashInput.asStateFlow()
+    val splitTransferInput: StateFlow<String> = _splitTransferInput.asStateFlow()
+    val cashTenderedInput: StateFlow<String> = _cashTenderedInput.asStateFlow()
+    val lastSaleTicket: StateFlow<SaleTicketData?> = _lastSaleTicket.asStateFlow()
+
+    // Printer config state
+    private val _printerConfig = MutableStateFlow(printerPreferences.load())
+    private val _pairedPrinters = MutableStateFlow<List<PairedBluetoothPrinter>>(emptyList())
+
+    val printerConfig: StateFlow<PrinterConfig> = _printerConfig.asStateFlow()
+    val pairedPrinters: StateFlow<List<PairedBluetoothPrinter>> = _pairedPrinters.asStateFlow()
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -295,6 +332,9 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch {
             repository.cashRegisterSessions.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+        viewModelScope.launch {
+            repository.tombstones.drop(1).collect { syncManager.notifyLocalDataChanged() }
         }
     }
 
@@ -710,7 +750,9 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         salePrice: Double,
         initialStock: Double,
         minStock: Double,
-        notes: String
+        notes: String,
+        imageFileName: String = "",
+        imageUpdatedAt: Long = 0L
     ) {
         if (!requireAdmin()) return
         viewModelScope.launch {
@@ -722,7 +764,9 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                 salePrice = salePrice,
                 initialStock = initialStock,
                 minStock = minStock,
-                notes = notes
+                notes = notes,
+                imageFileName = imageFileName,
+                imageUpdatedAt = imageUpdatedAt
             )
             handleResult(result)
         }
@@ -738,7 +782,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteProduct(product: ProductEntity) {
         if (!requireAdmin()) return
         viewModelScope.launch {
-            handleResult(repository.deleteProduct(product))
+            handleResult(repository.deleteProduct(product, getApplication()))
         }
     }
 
@@ -797,7 +841,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             _isBusy.value = true
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val payload = repository.buildBackupPayload(currentSettings)
+                    val payload = repository.buildBackupPayload(currentSettings, getApplication(), includePhotos = true)
                     BackupManager.exportToJson(payload)
                 }
             }
@@ -818,7 +862,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             _isBusy.value = true
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val payload = repository.buildBackupPayload(currentSettings)
+                    val payload = repository.buildBackupPayload(currentSettings, getApplication(), includePhotos = true)
                     val json = BackupManager.exportToJson(payload)
                     BackupManager.writeBackupToCache(getApplication(), json)
                 }
@@ -859,7 +903,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             _isBusy.value = true
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    repository.restoreBackupPayload(payload, settingsRepository)
+                    repository.restoreBackupPayload(payload, settingsRepository, getApplication())
                 }
             }
             _isBusy.value = false
@@ -965,6 +1009,8 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         var restockCost = 0.0
         var saleCount = 0
         var shrinkageCount = 0
+        var cashSales = 0.0
+        var transferSales = 0.0
 
         movements.forEach { m ->
             when (m.type) {
@@ -972,6 +1018,13 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                     salesRevenue += m.totalAmount
                     cogs += m.quantity * m.unitCost
                     saleCount++
+                    val lineCash = if (m.cashAmount > 0.0 || m.transferAmount > 0.0) {
+                        m.cashAmount
+                    } else {
+                        m.totalAmount
+                    }
+                    cashSales += lineCash
+                    transferSales += m.transferAmount
                 }
                 MovementType.SHRINKAGE -> {
                     shrinkageCost += m.totalAmount
@@ -997,7 +1050,9 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             restockCost = restockCost,
             saleCount = saleCount,
             shrinkageCount = shrinkageCount,
-            movementCount = movements.size
+            movementCount = movements.size,
+            cashSales = cashSales,
+            transferSales = transferSales
         )
     }
 
@@ -1138,7 +1193,17 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         val user = uiState.value.currentUser
         val safeOpening = openingCash.coerceAtLeast(0.0)
-        val expected = safeOpening + preview.totalSales
+        // Expected physical cash in drawer only counts cash portions of sales (not transfers)
+        val cashSalesInWindow = _allMovementsSnapshot.value
+            .filter {
+                it.type == MovementType.SALE &&
+                    it.timestamp >= preview.startedAt &&
+                    it.timestamp <= preview.endedAt
+            }
+            .sumOf { m ->
+                if (m.cashAmount > 0.0 || m.transferAmount > 0.0) m.cashAmount else m.totalAmount
+            }
+        val expected = safeOpening + cashSalesInWindow
         val diff = if (countedCash != null) countedCash - expected else 0.0
         val entity = CashClosureEntity(
             dateKey = preview.dateKey,
@@ -1173,6 +1238,8 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         shareAfter: Boolean,
         onFileReady: ((File) -> Unit)? = null
     ) {
+        // PDF export is restricted to Administrador; Dependientes/Cajeros only print thermal tickets
+        if (!requireAdmin()) return
         val snapshot = uiState.value
         val includeAdmin = snapshot.isAdmin
         viewModelScope.launch {
@@ -1282,6 +1349,172 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         _cartDiscount.value = 0.0
         _cartNote.value = ""
         _posPendingMultiplier.value = 1.0
+        _paymentMethod.value = PaymentMethod.CASH
+        _splitCashInput.value = ""
+        _splitTransferInput.value = ""
+        _cashTenderedInput.value = ""
+    }
+
+    fun currentCartTotal(): Double {
+        val productsById = uiState.value.products.associateBy { it.id }
+        val subtotal = _cartQuantities.value.entries.sumOf { (id, qty) ->
+            (productsById[id]?.salePrice ?: 0.0) * qty
+        }
+        val discount = if (uiState.value.isAdmin) _cartDiscount.value.coerceIn(0.0, subtotal) else 0.0
+        return (subtotal - discount).coerceAtLeast(0.0)
+    }
+
+    fun setPaymentMethod(method: PaymentMethod) {
+        val total = currentCartTotal()
+        _paymentMethod.value = method
+        when (method) {
+            PaymentMethod.CASH -> {
+                _splitCashInput.value = formatPlainAmount(total)
+                _splitTransferInput.value = ""
+            }
+            PaymentMethod.TRANSFER -> {
+                _splitTransferInput.value = formatPlainAmount(total)
+                _splitCashInput.value = "0"
+                _cashTenderedInput.value = ""
+            }
+            PaymentMethod.MIXED -> {
+                val existingTransfer = parseAmount(_splitTransferInput.value).coerceIn(0.0, total)
+                val existingCash = (total - existingTransfer).coerceAtLeast(0.0)
+                _splitTransferInput.value = if (existingTransfer > 0.0) formatPlainAmount(existingTransfer) else ""
+                _splitCashInput.value = formatPlainAmount(existingCash)
+            }
+        }
+    }
+
+    fun onTransferAmountChanged(raw: String) {
+        val clean = sanitizeDecimalInput(raw)
+        val total = currentCartTotal()
+        val transfer = parseAmount(clean).coerceIn(0.0, total)
+        val cashRemainder = (total - transfer).coerceAtLeast(0.0)
+        _splitTransferInput.value = if (parseAmount(clean) > total && total > 0.0) formatPlainAmount(total) else clean
+        _splitCashInput.value = formatPlainAmount(cashRemainder)
+        // Automatically align payment method with actual split
+        _paymentMethod.value = when {
+            transfer <= 0.004 -> PaymentMethod.CASH
+            cashRemainder <= 0.004 -> PaymentMethod.TRANSFER
+            else -> PaymentMethod.MIXED
+        }
+    }
+
+    fun onCashSplitAmountChanged(raw: String) {
+        val clean = sanitizeDecimalInput(raw)
+        val total = currentCartTotal()
+        val cash = parseAmount(clean).coerceIn(0.0, total)
+        val transferRemainder = (total - cash).coerceAtLeast(0.0)
+        _splitCashInput.value = if (parseAmount(clean) > total && total > 0.0) formatPlainAmount(total) else clean
+        _splitTransferInput.value = formatPlainAmount(transferRemainder)
+        _paymentMethod.value = when {
+            transferRemainder <= 0.004 -> PaymentMethod.CASH
+            cash <= 0.004 -> PaymentMethod.TRANSFER
+            else -> PaymentMethod.MIXED
+        }
+    }
+
+    fun onCashTenderedChanged(raw: String) {
+        _cashTenderedInput.value = sanitizeDecimalInput(raw)
+    }
+
+    fun updatePrinterConfig(config: PrinterConfig) {
+        printerPreferences.save(config)
+        _printerConfig.value = config
+        emitSnackbar("Configuración de impresora guardada.")
+    }
+
+    fun refreshPairedPrinters() {
+        _pairedPrinters.value = TicketPrinterManager.getPairedBluetoothPrinters(getApplication())
+    }
+
+    fun printLastSaleTicket() {
+        val ticket = _lastSaleTicket.value
+        if (ticket == null) {
+            emitSnackbar("Aún no hay un ticket de venta reciente para imprimir.", isError = true)
+            return
+        }
+        val formatted = TicketFormatter.formatSaleTicket(
+            settings = uiState.value.settings,
+            ticket = ticket,
+            width = _printerConfig.value.paperWidthChars
+        )
+        sendToPrinter(formatted)
+    }
+
+    fun printInventoryTicket() {
+        val snapshot = uiState.value
+        val formatted = TicketFormatter.formatInventoryTicket(
+            settings = snapshot.settings,
+            products = snapshot.products,
+            width = _printerConfig.value.paperWidthChars
+        )
+        sendToPrinter(formatted)
+    }
+
+    fun printCashClosureTicket(closure: CashClosureEntity) {
+        val snapshot = uiState.value
+        val formatted = TicketFormatter.formatCashClosureTicket(
+            settings = snapshot.settings,
+            closure = closure,
+            movements = _allMovementsSnapshot.value,
+            width = _printerConfig.value.paperWidthChars
+        )
+        sendToPrinter(formatted)
+    }
+
+    fun printDailySalesTicket(dateKey: String = uiState.value.todayKey) {
+        val snapshot = uiState.value
+        val movs = _allMovementsSnapshot.value.filter { it.dateKey == dateKey && it.type == MovementType.SALE }
+        val cashierFilter = if (snapshot.isAdmin) null else snapshot.currentUser?.displayName
+        val formatted = TicketFormatter.formatDailySalesTicket(
+            settings = snapshot.settings,
+            dateKey = dateKey,
+            salesMovements = movs,
+            cashierFilter = cashierFilter,
+            width = _printerConfig.value.paperWidthChars
+        )
+        sendToPrinter(formatted)
+    }
+
+    fun printTestTicket() {
+        val formatted = TicketFormatter.formatTestTicket(
+            settings = uiState.value.settings,
+            config = _printerConfig.value
+        )
+        sendToPrinter(formatted)
+    }
+
+    private fun sendToPrinter(formatted: com.example.printing.FormattedTicket) {
+        val cfg = _printerConfig.value
+        viewModelScope.launch {
+            val result = TicketPrinterManager.printTicket(getApplication(), cfg, formatted)
+            when (result) {
+                is PrintResult.Success -> emitSnackbar(result.message)
+                is PrintResult.Error -> emitSnackbar(result.message, isError = true)
+            }
+        }
+    }
+
+    private fun sanitizeDecimalInput(raw: String): String {
+        val filtered = raw.replace(',', '.').filter { it.isDigit() || it == '.' }
+        val firstDot = filtered.indexOf('.')
+        return if (firstDot == -1) filtered
+        else filtered.substring(0, firstDot + 1) + filtered.substring(firstDot + 1).replace(".", "")
+    }
+
+    private fun parseAmount(raw: String): Double {
+        return raw.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    }
+
+    private fun formatPlainAmount(value: Double): String {
+        val safe = value.coerceAtLeast(0.0)
+        return if (kotlin.math.abs(safe - kotlin.math.round(safe)) < 0.005) {
+            kotlin.math.round(safe).toLong().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.2f", safe)
+        }
     }
 
     fun checkoutCart(onSuccess: (() -> Unit)? = null) {
@@ -1294,22 +1527,129 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             emitSnackbar("Agrega productos al ticket antes de cobrar.", isError = true)
             return
         }
-        val discount = if (uiState.value.isAdmin) _cartDiscount.value else 0.0
+
+        val snapshot = uiState.value
+        val productsById = snapshot.products.associateBy { it.id }
+        val subtotal = items.sumOf { (id, qty) -> (productsById[id]?.salePrice ?: 0.0) * qty }
+        val discount = if (snapshot.isAdmin) _cartDiscount.value.coerceIn(0.0, subtotal) else 0.0
+        val finalTotal = (subtotal - discount).coerceAtLeast(0.0)
+        val discountFactor = if (subtotal > 0.0) (subtotal - discount) / subtotal else 1.0
+
+        val rawMethod = _paymentMethod.value
+        val (cashPortion, transferPortion) = when (rawMethod) {
+            PaymentMethod.CASH -> finalTotal to 0.0
+            PaymentMethod.TRANSFER -> {
+                if (_splitTransferInput.value.isBlank()) {
+                    0.0 to finalTotal
+                } else {
+                    val t = parseAmount(_splitTransferInput.value).coerceIn(0.0, finalTotal)
+                    (finalTotal - t).coerceAtLeast(0.0) to t
+                }
+            }
+            PaymentMethod.MIXED -> {
+                val t = parseAmount(_splitTransferInput.value).coerceIn(0.0, finalTotal)
+                val c = if (_splitTransferInput.value.isNotBlank()) {
+                    (finalTotal - t).coerceAtLeast(0.0)
+                } else {
+                    parseAmount(_splitCashInput.value).coerceIn(0.0, finalTotal)
+                }
+                val finalT = (finalTotal - c).coerceAtLeast(0.0)
+                c to finalT
+            }
+        }
+        val effectiveMethod = when {
+            transferPortion <= 0.004 -> PaymentMethod.CASH
+            cashPortion <= 0.004 -> PaymentMethod.TRANSFER
+            else -> PaymentMethod.MIXED
+        }
+
+        val tenderedRaw = _cashTenderedInput.value.trim()
+        val tendered = if (effectiveMethod != PaymentMethod.TRANSFER && tenderedRaw.isNotBlank()) {
+            parseAmount(tenderedRaw)
+        } else {
+            null
+        }
+        if (tendered != null && tendered + 0.005 < cashPortion) {
+            emitSnackbar(
+                "El monto recibido (${FormatUtils.currency(tendered, snapshot.settings.currencySymbol)}) es menor que el efectivo a cobrar (${FormatUtils.currency(cashPortion, snapshot.settings.currencySymbol)}).",
+                isError = true
+            )
+            return
+        }
+        val changeAmount = if (tendered != null && tendered >= cashPortion) {
+            (tendered - cashPortion).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+
         val note = _cartNote.value
-        val sym = uiState.value.settings.currencySymbol
-        val actor = uiState.value.currentUser?.displayName.orEmpty()
+        val sym = snapshot.settings.currencySymbol
+        val actor = snapshot.currentUser?.displayName.orEmpty()
+        val saleTs = System.currentTimeMillis()
+        val ticketNumber = "#${(saleTs % 100000L).toString().padStart(5, '0')}"
+        val ticketItems = items.mapNotNull { (pid, qty) ->
+            val p = productsById[pid] ?: return@mapNotNull null
+            val effPrice = p.salePrice * discountFactor
+            SaleTicketItem(
+                name = p.name,
+                unit = p.unit,
+                quantity = qty,
+                unitPrice = effPrice,
+                lineTotal = effPrice * qty
+            )
+        }
+
         viewModelScope.launch {
             val result = repository.recordCartSale(
                 items = items,
                 discountAmount = discount,
                 note = note,
-                dateKey = MarketRepository.todayDateKey(),
-                performedBy = actor
+                dateKey = MarketRepository.todayDateKey(saleTs),
+                performedBy = actor,
+                paymentMethod = effectiveMethod,
+                cashAmount = cashPortion,
+                transferAmount = transferPortion,
+                tenderedAmount = tendered,
+                changeAmount = changeAmount,
+                saleTimestamp = saleTs
             )
             when (result) {
                 is OperationResult.Success -> {
+                    val ticketData = SaleTicketData(
+                        ticketNumber = ticketNumber,
+                        timestamp = saleTs,
+                        cashierName = actor,
+                        items = ticketItems,
+                        subtotal = subtotal,
+                        discountAmount = discount,
+                        total = finalTotal,
+                        paymentMethod = effectiveMethod,
+                        cashAmount = cashPortion,
+                        transferAmount = transferPortion,
+                        tenderedAmount = tendered,
+                        changeAmount = changeAmount,
+                        note = note.trim()
+                    )
+                    _lastSaleTicket.value = ticketData
                     clearCart()
-                    emitSnackbar("${result.message} $sym")
+                    val changeHint = if (changeAmount > 0.004) {
+                        " · Cambio: ${FormatUtils.currency(changeAmount, sym)}"
+                    } else ""
+                    emitSnackbar("${result.message} $sym$changeHint")
+
+                    // Dependiente/Cajero ALWAYS prints the sale ticket; Admin follows optional auto-print setting
+                    val shouldPrint = !snapshot.isAdmin || _printerConfig.value.autoPrintOnSale
+                    if (shouldPrint) {
+                        val formatted = TicketFormatter.formatSaleTicket(
+                            settings = snapshot.settings,
+                            ticket = ticketData,
+                            width = _printerConfig.value.paperWidthChars
+                        )
+                        val printRes = TicketPrinterManager.printTicket(getApplication(), _printerConfig.value, formatted)
+                        if (printRes is PrintResult.Error) {
+                            emitSnackbar(printRes.message, isError = true)
+                        }
+                    }
                     onSuccess?.invoke()
                 }
                 is OperationResult.Error -> emitSnackbar(result.message, isError = true)

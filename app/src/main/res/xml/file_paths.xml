@@ -6,4 +6,10 @@
     <cache-path
         name="backups"
         path="backups/" />
+    <cache-path
+        name="camera_captures"
+        path="camera/" />
+    <files-path
+        name="product_photos"
+        path="product_photos/" />
 </paths>

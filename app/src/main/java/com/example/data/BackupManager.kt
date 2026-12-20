@@ -18,12 +18,14 @@ data class BackupPayload(
     val users: List<UserEntity> = emptyList(),
     val cashClosures: List<CashClosureEntity> = emptyList(),
     val units: List<UnitEntity> = emptyList(),
-    val cashRegisterSessions: List<CashRegisterSessionEntity> = emptyList()
+    val cashRegisterSessions: List<CashRegisterSessionEntity> = emptyList(),
+    val tombstones: List<SyncTombstoneEntity> = emptyList(),
+    val productPhotos: Map<String, String> = emptyMap()
 )
 
 object BackupManager {
     private const val FORMAT_ID = "mercadito_local_backup"
-    private const val CURRENT_SCHEMA_VERSION = 3
+    private const val CURRENT_SCHEMA_VERSION = 4
 
     fun suggestedFileName(timeMillis: Long = System.currentTimeMillis()): String {
         val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date(timeMillis))
@@ -81,6 +83,9 @@ object BackupManager {
                                 put("notes", p.notes)
                                 put("createdAt", p.createdAt)
                                 put("updatedAt", p.updatedAt)
+                                put("imageFileName", p.imageFileName)
+                                put("imageUpdatedAt", p.imageUpdatedAt)
+                                put("syncKey", p.syncKey)
                             }
                         )
                     }
@@ -108,6 +113,11 @@ object BackupManager {
                                 put("dateKey", m.dateKey)
                                 put("timestamp", m.timestamp)
                                 put("performedBy", m.performedBy)
+                                put("paymentMethod", m.paymentMethod.name)
+                                put("cashAmount", m.cashAmount)
+                                put("transferAmount", m.transferAmount)
+                                if (m.tenderedAmount != null) put("tenderedAmount", m.tenderedAmount) else put("tenderedAmount", JSONObject.NULL)
+                                put("changeAmount", m.changeAmount)
                             }
                         )
                     }
@@ -127,6 +137,7 @@ object BackupManager {
                                 put("passwordHash", u.passwordHash)
                                 put("isActive", u.isActive)
                                 put("createdAt", u.createdAt)
+                                put("updatedAt", u.updatedAt)
                             }
                         )
                     }
@@ -208,8 +219,36 @@ object BackupManager {
                     }
                 }
             )
+
+            if (payload.tombstones.isNotEmpty()) {
+                put(
+                    "tombstones",
+                    JSONArray().apply {
+                        payload.tombstones.forEach { t ->
+                            put(
+                                JSONObject().apply {
+                                    put("syncKey", t.syncKey)
+                                    put("entityType", t.entityType)
+                                    put("deletedAt", t.deletedAt)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (payload.productPhotos.isNotEmpty()) {
+                put(
+                    "productPhotos",
+                    JSONObject().apply {
+                        payload.productPhotos.forEach { (name, b64) ->
+                            put(name, b64)
+                        }
+                    }
+                )
+            }
         }
-        return root.toString(2)
+        return root.toString()
     }
 
     fun writeBackupToCache(context: Context, jsonContent: String): File {
@@ -268,6 +307,8 @@ object BackupManager {
             val id = obj.optLong("id", (i + 1).toLong())
             val name = obj.optString("name").trim()
             if (name.isBlank()) continue
+            val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+            val updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
             val product = ProductEntity(
                 id = id,
                 name = name,
@@ -278,8 +319,11 @@ object BackupManager {
                 stock = obj.optDouble("stock", 0.0).coerceAtLeast(0.0),
                 minStock = obj.optDouble("minStock", 0.0).coerceAtLeast(0.0),
                 notes = obj.optString("notes", "").trim(),
-                createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                createdAt = createdAt,
+                updatedAt = updatedAt,
+                imageFileName = obj.optString("imageFileName", "").trim(),
+                imageUpdatedAt = obj.optLong("imageUpdatedAt", 0L),
+                syncKey = obj.optString("syncKey", "").trim()
             )
             products.add(product)
             validProductIds.add(id)
@@ -295,6 +339,23 @@ object BackupManager {
                 MovementType.valueOf(obj.optString("type", MovementType.ADJUSTMENT_OUT.name))
             }.getOrDefault(MovementType.ADJUSTMENT_OUT)
             val ts = obj.optLong("timestamp", System.currentTimeMillis())
+            val totalAmount = obj.optDouble("totalAmount", 0.0).coerceAtLeast(0.0)
+            val paymentMethod = runCatching {
+                PaymentMethod.valueOf(obj.optString("paymentMethod", PaymentMethod.CASH.name))
+            }.getOrDefault(PaymentMethod.CASH)
+            val hasCashField = obj.has("cashAmount")
+            val hasTransferField = obj.has("transferAmount")
+            val rawCash = if (hasCashField) obj.optDouble("cashAmount", 0.0).coerceAtLeast(0.0) else {
+                if (type == MovementType.SALE && paymentMethod != PaymentMethod.TRANSFER) totalAmount else 0.0
+            }
+            val rawTransfer = if (hasTransferField) obj.optDouble("transferAmount", 0.0).coerceAtLeast(0.0) else {
+                if (type == MovementType.SALE && paymentMethod == PaymentMethod.TRANSFER) totalAmount else 0.0
+            }
+            val tendered = if (obj.has("tenderedAmount") && !obj.isNull("tenderedAmount")) {
+                obj.optDouble("tenderedAmount", 0.0).coerceAtLeast(0.0)
+            } else {
+                null
+            }
             movements.add(
                 MovementEntity(
                     id = obj.optLong("id", (i + 1).toLong()),
@@ -306,12 +367,17 @@ object BackupManager {
                     quantity = obj.optDouble("quantity", 0.0).coerceAtLeast(0.0),
                     unitCost = obj.optDouble("unitCost", 0.0).coerceAtLeast(0.0),
                     unitPrice = obj.optDouble("unitPrice", 0.0).coerceAtLeast(0.0),
-                    totalAmount = obj.optDouble("totalAmount", 0.0).coerceAtLeast(0.0),
+                    totalAmount = totalAmount,
                     profit = obj.optDouble("profit", 0.0),
                     reason = obj.optString("reason", "").trim(),
                     dateKey = obj.optString("dateKey", MarketRepository.todayDateKey(ts)),
                     timestamp = ts,
-                    performedBy = obj.optString("performedBy", "").trim()
+                    performedBy = obj.optString("performedBy", "").trim(),
+                    paymentMethod = paymentMethod,
+                    cashAmount = rawCash,
+                    transferAmount = rawTransfer,
+                    tenderedAmount = tendered,
+                    changeAmount = obj.optDouble("changeAmount", 0.0).coerceAtLeast(0.0)
                 )
             )
         }
@@ -327,6 +393,7 @@ object BackupManager {
                 val role = runCatching {
                     UserRole.valueOf(obj.optString("role", UserRole.CASHIER.name))
                 }.getOrDefault(UserRole.CASHIER)
+                val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                 users.add(
                     UserEntity(
                         id = obj.optLong("id", (i + 1).toLong()),
@@ -335,7 +402,8 @@ object BackupManager {
                         role = role,
                         passwordHash = hash,
                         isActive = obj.optBoolean("isActive", true),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = createdAt,
+                        updatedAt = obj.optLong("updatedAt", createdAt)
                     )
                 )
             }
@@ -420,6 +488,37 @@ object BackupManager {
             )
         }
 
+        val tombstonesJson = root.optJSONArray("tombstones") ?: JSONArray()
+        val tombstones = mutableListOf<SyncTombstoneEntity>()
+        for (i in 0 until tombstonesJson.length()) {
+            val obj = tombstonesJson.getJSONObject(i)
+            val key = obj.optString("syncKey").trim()
+            val entityType = obj.optString("entityType").trim()
+            val deletedAt = obj.optLong("deletedAt", 0L)
+            if (key.isNotBlank() && entityType.isNotBlank()) {
+                tombstones.add(
+                    SyncTombstoneEntity(
+                        syncKey = key,
+                        entityType = entityType,
+                        deletedAt = deletedAt
+                    )
+                )
+            }
+        }
+
+        val photosObj = root.optJSONObject("productPhotos")
+        val photosMap = linkedMapOf<String, String>()
+        if (photosObj != null) {
+            val keys = photosObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = photosObj.optString(k, "")
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    photosMap[k] = v
+                }
+            }
+        }
+
         BackupPayload(
             schemaVersion = schemaVersion,
             exportedAt = root.optLong("exportedAt", System.currentTimeMillis()),
@@ -430,7 +529,9 @@ object BackupManager {
             users = users,
             cashClosures = closures,
             units = units,
-            cashRegisterSessions = sessions
+            cashRegisterSessions = sessions,
+            tombstones = tombstones,
+            productPhotos = photosMap
         )
     }
 }

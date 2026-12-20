@@ -40,6 +40,8 @@ import java.security.SecureRandom
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Offline local WiFi LAN synchronization engine.
@@ -80,8 +82,8 @@ class LocalWifiSyncManager(
     private var udpSocket: DatagramSocket? = null
     @Volatile
     private var multicastLock: WifiManager.MulticastLock? = null
-    @Volatile
-    private var isSuppressingLocalPushUntil: Long = 0L
+    private val remoteMergeDepth = AtomicInteger(0)
+    private val pendingLocalChange = AtomicBoolean(false)
 
     private var acceptJob: Job? = null
     private var udpListenJob: Job? = null
@@ -379,21 +381,51 @@ class LocalWifiSyncManager(
 
     /**
      * Called when local Room data or business settings change.
-     * Debounces rapid writes and suppresses echoes immediately after applying remote merges.
+     * Debounces rapid writes and queues a follow-up push if a remote merge is currently in flight
+     * so rapid local edits or deletions are never dropped.
      */
     fun notifyLocalDataChanged() {
         if (!_state.value.enabled || !_state.value.isRunning) return
         if (_state.value.pairedPeers.isEmpty()) return
-        if (System.currentTimeMillis() < isSuppressingLocalPushUntil) return
+        if (remoteMergeDepth.get() > 0) {
+            pendingLocalChange.set(true)
+            return
+        }
 
+        scheduleDebouncedPush()
+    }
+
+    private fun scheduleDebouncedPush() {
         debouncedPushJob?.cancel()
         debouncedPushJob = scope.launch {
-            delay(550L)
-            if (System.currentTimeMillis() < isSuppressingLocalPushUntil) return@launch
+            delay(450L)
+            if (remoteMergeDepth.get() > 0) {
+                pendingLocalChange.set(true)
+                return@launch
+            }
             val peers = _state.value.pairedPeers
             if (peers.isEmpty()) return@launch
             peers.forEach { peer ->
                 pushSnapshotToPeer(peer, wantReply = false)
+            }
+        }
+    }
+
+    private suspend fun applyRemoteSnapshotSafely(
+        payloadJson: String,
+        remoteBizUpdated: Long
+    ): Boolean {
+        remoteMergeDepth.incrementAndGet()
+        return try {
+            runCatching {
+                snapshotApplier(payloadJson, remoteBizUpdated)
+            }.getOrDefault(false)
+        } finally {
+            // Brief settle window so Room Flow emissions triggered by this merge are ignored cleanly
+            delay(350L)
+            val remaining = remoteMergeDepth.decrementAndGet()
+            if (remaining <= 0 && pendingLocalChange.compareAndSet(true, false)) {
+                scheduleDebouncedPush()
             }
         }
     }
@@ -536,7 +568,7 @@ class LocalWifiSyncManager(
     private suspend fun handleClientSocket(socket: Socket) {
         socket.use { s ->
             runCatching {
-                s.soTimeout = 15_000
+                s.soTimeout = 30_000
                 val remoteIp = s.inetAddress?.hostAddress.orEmpty()
                 val reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))
                 val line = reader.readLine() ?: return@runCatching
@@ -694,13 +726,7 @@ class LocalWifiSyncManager(
 
                 if (payloadJson.isNotBlank()) {
                     _state.update { it.copy(isSyncing = true) }
-                    val applied = runCatching {
-                        isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
-                        snapshotApplier(payloadJson, remoteBizUpdated)
-                    }.getOrDefault(false)
-                    if (applied) {
-                        isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
-                    }
+                    applyRemoteSnapshotSafely(payloadJson, remoteBizUpdated)
                     upsertPairedPeer(
                         peer.copy(
                             businessName = bName,
@@ -772,7 +798,7 @@ class LocalWifiSyncManager(
                 put("wantReply", wantReply)
                 put("payloadJson", myJson)
             }
-            val resp = sendTcpRequest(peer.lastHost, peer.lastPort, msg, connectTimeoutMs = 4_000, readTimeoutMs = 15_000)
+            val resp = sendTcpRequest(peer.lastHost, peer.lastPort, msg, connectTimeoutMs = 4_000, readTimeoutMs = 30_000)
                 ?: return@runCatching false
 
             val now = System.currentTimeMillis()
@@ -783,9 +809,7 @@ class LocalWifiSyncManager(
                 val remoteJson = resp.optString("payloadJson")
                 val remoteBizUpdated = resp.optLong("businessUpdatedAt", 0L)
                 if (remoteJson.isNotBlank()) {
-                    isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
-                    snapshotApplier(remoteJson, remoteBizUpdated)
-                    isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
+                    applyRemoteSnapshotSafely(remoteJson, remoteBizUpdated)
                 }
             } else if (resp.optString("type") != SyncProtocol.TYPE_ACK) {
                 return@runCatching false

@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,11 +26,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -49,24 +57,34 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.data.MarketCatalog
 import com.example.data.MovementType
 import com.example.data.ProductEntity
 import com.example.ui.theme.MercaditoTokens
 import com.example.util.FormatUtils
+import com.example.util.ProductPhotoManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,7 +102,9 @@ fun ProductEditorSheet(
         salePrice: Double,
         initialStock: Double,
         minStock: Double,
-        notes: String
+        notes: String,
+        imageFileName: String,
+        imageUpdatedAt: Long
     ) -> Unit,
     onDelete: ((ProductEntity) -> Unit)? = null
 ) {
@@ -119,7 +139,80 @@ fun ProductEditorSheet(
         mutableStateOf(editingProduct?.let { FormatUtils.quantity(it.minStock) } ?: "5")
     }
     var notes by remember(editingProduct) { mutableStateOf(editingProduct?.notes.orEmpty()) }
+    var imageFileName by remember(editingProduct) { mutableStateOf(editingProduct?.imageFileName.orEmpty()) }
+    var imageUpdatedAt by remember(editingProduct) { mutableLongStateOf(editingProduct?.imageUpdatedAt ?: 0L) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var isProcessingPhoto by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val galleryPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            isProcessingPhoto = true
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    ProductPhotoManager.savePhotoFromUri(context, uri)
+                }
+                isProcessingPhoto = false
+                res.onSuccess { savedName ->
+                    imageFileName = savedName
+                    imageUpdatedAt = System.currentTimeMillis()
+                    errorMsg = null
+                }.onFailure { err ->
+                    errorMsg = err.message ?: "No se pudo cargar la fotografía."
+                }
+            }
+        }
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val file = pendingCameraFile
+        pendingCameraFile = null
+        if (success && file != null) {
+            isProcessingPhoto = true
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    ProductPhotoManager.savePhotoFromFile(context, file)
+                }
+                isProcessingPhoto = false
+                res.onSuccess { savedName ->
+                    imageFileName = savedName
+                    imageUpdatedAt = System.currentTimeMillis()
+                    errorMsg = null
+                }.onFailure { err ->
+                    errorMsg = err.message ?: "No se pudo guardar la foto de la cámara."
+                }
+            }
+        } else if (file != null) {
+            runCatching { file.delete() }
+        }
+    }
+
+    fun launchCameraCapture() {
+        runCatching {
+            val (file, uri) = ProductPhotoManager.createCameraCaptureTarget(context)
+            pendingCameraFile = file
+            takePictureLauncher.launch(uri)
+        }.onFailure {
+            errorMsg = "No se pudo abrir la cámara en este dispositivo."
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            errorMsg = "Se requiere permiso de cámara para tomar la foto del producto."
+        }
+    }
 
     val cost = FormatUtils.parseDecimalInput(costInput) ?: 0.0
     val sale = FormatUtils.parseDecimalInput(saleInput) ?: 0.0
@@ -151,6 +244,118 @@ fun ProductEditorSheet(
                 )
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Cerrar")
+                }
+            }
+
+            // Product Photo selector (Camera + Android Photo Picker)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ProductPhotoOrFallback(
+                            fileName = imageFileName,
+                            imageUpdatedAt = imageUpdatedAt,
+                            contentDescription = "Foto del producto",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                            fallback = {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.CameraAlt,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Text(
+                                        text = if (isProcessingPhoto) "Guardando..." else "Sin foto",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Foto del producto (opcional)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) launchCameraCapture()
+                                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                                enabled = !isProcessingPhoto,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("product_photo_camera_btn")
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Cámara", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    galleryPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                enabled = !isProcessingPhoto,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("product_photo_gallery_btn")
+                            ) {
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Galería", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (imageFileName.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    imageFileName = ""
+                                    imageUpdatedAt = System.currentTimeMillis()
+                                },
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Quitar foto", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -323,7 +528,18 @@ fun ProductEditorSheet(
                         cleanName.isBlank() -> errorMsg = "Escribe el nombre del producto."
                         parsedCost < 0 || parsedSale < 0 -> errorMsg = "Los precios no pueden ser negativos."
                         parsedStock < 0 || parsedMin < 0 -> errorMsg = "Las cantidades no pueden ser negativas."
-                        else -> onSave(cleanName, category, unit, parsedCost, parsedSale, parsedStock, parsedMin, notes)
+                        else -> onSave(
+                            cleanName,
+                            category,
+                            unit,
+                            parsedCost,
+                            parsedSale,
+                            parsedStock,
+                            parsedMin,
+                            notes,
+                            imageFileName,
+                            imageUpdatedAt
+                        )
                     }
                 },
                 shape = RoundedCornerShape(16.dp),

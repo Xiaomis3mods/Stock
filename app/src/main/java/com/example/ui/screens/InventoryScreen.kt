@@ -298,16 +298,25 @@ private fun ProductCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(visual.tint.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = visual.icon,
-                        contentDescription = product.category,
-                        tint = visual.tint,
-                        modifier = Modifier.size(22.dp)
+                    com.example.ui.components.ProductPhotoOrFallback(
+                        fileName = product.imageFileName,
+                        imageUpdatedAt = product.imageUpdatedAt,
+                        contentDescription = product.name,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        fallback = {
+                            Icon(
+                                imageVector = visual.icon,
+                                contentDescription = product.category,
+                                tint = visual.tint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     )
                 }
                 Spacer(Modifier.width(12.dp))

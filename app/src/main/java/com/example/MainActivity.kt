@@ -263,6 +263,14 @@ private fun MercaditoApp(
     val posSearch by viewModel.posSearch.collectAsStateWithLifecycle()
     val posSortByPrice by viewModel.posSortByPrice.collectAsStateWithLifecycle()
 
+    val paymentMethod by viewModel.paymentMethod.collectAsStateWithLifecycle()
+    val splitCashInput by viewModel.splitCashInput.collectAsStateWithLifecycle()
+    val splitTransferInput by viewModel.splitTransferInput.collectAsStateWithLifecycle()
+    val cashTenderedInput by viewModel.cashTenderedInput.collectAsStateWithLifecycle()
+    val lastSaleTicket by viewModel.lastSaleTicket.collectAsStateWithLifecycle()
+    val printerConfig by viewModel.printerConfig.collectAsStateWithLifecycle()
+    val pairedPrinters by viewModel.pairedPrinters.collectAsStateWithLifecycle()
+
     val isAdmin = state.isAdmin
     val activeUserName = state.currentUser?.displayName.orEmpty().ifBlank { "Usuario" }
 
@@ -289,7 +297,22 @@ private fun MercaditoApp(
     var closurePreview by remember { mutableStateOf<CashClosurePreview?>(null) }
     var selectedClosureDetail by remember { mutableStateOf<CashClosureEntity?>(null) }
 
+    var showPosPrintMenu by remember { mutableStateOf(false) }
+    var showPrinterSettings by remember { mutableStateOf(false) }
+
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.refreshPairedPrinters()
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Permiso Bluetooth denegado. Puedes usar Impresora del sistema o WiFi IP.")
+            }
+        }
+    }
 
     val createPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -639,7 +662,16 @@ private fun MercaditoApp(
                                     viewModel.openCashRegister(openingCash, note)
                                 },
                                 onOpenCashClosure = { closurePreview = viewModel.buildCurrentClosurePreview() },
-                                onLogout = viewModel::logout
+                                onLogout = viewModel::logout,
+                                paymentMethod = paymentMethod,
+                                splitCashInput = splitCashInput,
+                                splitTransferInput = splitTransferInput,
+                                cashTenderedInput = cashTenderedInput,
+                                onSelectPaymentMethod = viewModel::setPaymentMethod,
+                                onSplitCashChanged = viewModel::onCashSplitAmountChanged,
+                                onSplitTransferChanged = viewModel::onTransferAmountChanged,
+                                onCashTenderedChanged = viewModel::onCashTenderedChanged,
+                                onOpenPrintMenu = { showPosPrintMenu = true }
                             )
                             MarketTab.HOME -> HomeScreen(
                                 state = state,
@@ -810,6 +842,12 @@ private fun MercaditoApp(
                     pendingSaveFile = file
                     createPdfLauncher.launch("cierre_caja_${saved.dateKey}.pdf")
                 }
+            },
+            onPrintClosureTicket = { saved ->
+                viewModel.printCashClosureTicket(saved)
+            },
+            onPrintDailySalesTicket = {
+                viewModel.printDailySalesTicket(preview.dateKey)
             }
         )
     }
@@ -819,6 +857,7 @@ private fun MercaditoApp(
             CashClosureDetailSheet(
                 closure = closure,
                 currencySymbol = state.settings.currencySymbol,
+                isAdmin = isAdmin,
                 onDismiss = { selectedClosureDetail = null },
                 onSharePdf = {
                     viewModel.generateCashClosurePdf(closure, shareAfter = true)
@@ -828,9 +867,66 @@ private fun MercaditoApp(
                         pendingSaveFile = file
                         createPdfLauncher.launch("cierre_caja_${closure.dateKey}.pdf")
                     }
+                },
+                onPrintClosureTicket = {
+                    viewModel.printCashClosureTicket(closure)
+                },
+                onPrintDailySalesTicket = {
+                    viewModel.printDailySalesTicket(closure.dateKey)
                 }
             )
         }
+    }
+
+    if (showPosPrintMenu) {
+        val latestTodayClosure = state.cashClosures
+            .filter { it.dateKey == state.todayKey }
+            .maxByOrNull { it.closedAt }
+        com.example.ui.components.PosPrintMenuSheet(
+            isAdmin = isAdmin,
+            printerConfig = printerConfig,
+            lastSaleTicket = lastSaleTicket,
+            hasTodayClosure = latestTodayClosure != null,
+            onDismiss = { showPosPrintMenu = false },
+            onPrintLastSale = viewModel::printLastSaleTicket,
+            onPrintInventoryTicket = viewModel::printInventoryTicket,
+            onPrintInventoryPdf = { viewModel.generateInventoryReportPdf(shareAfter = true) },
+            onPrintLatestClosureTicket = {
+                latestTodayClosure?.let { viewModel.printCashClosureTicket(it) }
+            },
+            onPrintLatestClosurePdf = {
+                latestTodayClosure?.let { viewModel.generateCashClosurePdf(it, shareAfter = true) }
+            },
+            onPrintDailySalesTicket = { viewModel.printDailySalesTicket(state.todayKey) },
+            onPrintDailySalesPdf = { viewModel.generateDailyReportPdf(shareAfter = true) },
+            onOpenPrinterSettings = {
+                viewModel.refreshPairedPrinters()
+                showPrinterSettings = true
+            }
+        )
+    }
+
+    if (showPrinterSettings) {
+        com.example.ui.components.PrinterSettingsDialog(
+            isAdmin = isAdmin,
+            currentConfig = printerConfig,
+            pairedPrinters = pairedPrinters,
+            onRequestBluetoothPermissionAndRefresh = {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                    !com.example.printing.TicketPrinterManager.hasBluetoothConnectPermission(context)
+                ) {
+                    bluetoothPermissionLauncher.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    viewModel.refreshPairedPrinters()
+                }
+            },
+            onSave = viewModel::updatePrinterConfig,
+            onPrintTest = { cfg ->
+                viewModel.updatePrinterConfig(cfg)
+                viewModel.printTestTicket()
+            },
+            onDismiss = { showPrinterSettings = false }
+        )
     }
 
     if (isAdmin && showProductSheet) {
@@ -840,10 +936,10 @@ private fun MercaditoApp(
             units = state.unitNames,
             currencySymbol = state.settings.currencySymbol,
             onDismiss = { showProductSheet = false },
-            onSave = { name, category, unit, cost, sale, stock, minStock, notes ->
+            onSave = { name, category, unit, cost, sale, stock, minStock, notes, imageFileName, imageUpdatedAt ->
                 val target = editingProduct
                 if (target == null) {
-                    viewModel.addProduct(name, category, unit, cost, sale, stock, minStock, notes)
+                    viewModel.addProduct(name, category, unit, cost, sale, stock, minStock, notes, imageFileName, imageUpdatedAt)
                 } else {
                     viewModel.updateProduct(
                         target.copy(
@@ -853,7 +949,9 @@ private fun MercaditoApp(
                             costPrice = cost,
                             salePrice = sale,
                             minStock = minStock,
-                            notes = notes
+                            notes = notes,
+                            imageFileName = imageFileName,
+                            imageUpdatedAt = imageUpdatedAt
                         )
                     )
                 }

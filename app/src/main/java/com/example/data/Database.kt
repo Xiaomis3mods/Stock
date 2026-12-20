@@ -25,6 +25,13 @@ class MarketConverters {
     @TypeConverter
     fun toUserRole(value: String): UserRole =
         runCatching { UserRole.valueOf(value) }.getOrDefault(UserRole.CASHIER)
+
+    @TypeConverter
+    fun fromPaymentMethod(value: PaymentMethod): String = value.name
+
+    @TypeConverter
+    fun toPaymentMethod(value: String): PaymentMethod =
+        runCatching { PaymentMethod.valueOf(value) }.getOrDefault(PaymentMethod.CASH)
 }
 
 @Dao
@@ -91,6 +98,9 @@ interface ProductDao {
 
     @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ProductEntity?
+
+    @Query("SELECT * FROM products WHERE syncKey = :syncKey AND syncKey != '' LIMIT 1")
+    suspend fun getBySyncKey(syncKey: String): ProductEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(product: ProductEntity): Long
@@ -228,6 +238,30 @@ interface CashRegisterSessionDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface SyncTombstoneDao {
+    @Query("SELECT * FROM sync_tombstones ORDER BY deletedAt ASC")
+    fun observeAll(): Flow<List<SyncTombstoneEntity>>
+
+    @Query("SELECT * FROM sync_tombstones ORDER BY deletedAt ASC")
+    suspend fun getAll(): List<SyncTombstoneEntity>
+
+    @Query("SELECT * FROM sync_tombstones WHERE syncKey = :syncKey LIMIT 1")
+    suspend fun getByKey(syncKey: String): SyncTombstoneEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(tombstone: SyncTombstoneEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(tombstones: List<SyncTombstoneEntity>)
+
+    @Query("DELETE FROM sync_tombstones WHERE syncKey = :syncKey")
+    suspend fun deleteByKey(syncKey: String)
+
+    @Query("DELETE FROM sync_tombstones")
+    suspend fun deleteAll()
+}
+
 @androidx.room.Database(
     entities = [
         CategoryEntity::class,
@@ -236,9 +270,10 @@ interface CashRegisterSessionDao {
         MovementEntity::class,
         UserEntity::class,
         CashClosureEntity::class,
-        CashRegisterSessionEntity::class
+        CashRegisterSessionEntity::class,
+        SyncTombstoneEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @androidx.room.TypeConverters(MarketConverters::class)
@@ -250,6 +285,7 @@ abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
     abstract fun userDao(): UserDao
     abstract fun cashClosureDao(): CashClosureDao
     abstract fun cashRegisterSessionDao(): CashRegisterSessionDao
+    abstract fun syncTombstoneDao(): SyncTombstoneDao
 
     companion object {
         @Volatile
@@ -397,6 +433,40 @@ abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `imageFileName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `imageUpdatedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `syncKey` TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "UPDATE `products` SET `syncKey` = 'p_' || `id` || '_' || `createdAt` WHERE `syncKey` = ''"
+                )
+
+                db.execSQL("ALTER TABLE `movements` ADD COLUMN `paymentMethod` TEXT NOT NULL DEFAULT 'CASH'")
+                db.execSQL("ALTER TABLE `movements` ADD COLUMN `cashAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `movements` ADD COLUMN `transferAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `movements` ADD COLUMN `tenderedAmount` REAL")
+                db.execSQL("ALTER TABLE `movements` ADD COLUMN `changeAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL(
+                    "UPDATE `movements` SET `cashAmount` = `totalAmount` WHERE `type` = 'SALE' AND `cashAmount` = 0.0 AND `transferAmount` = 0.0"
+                )
+
+                db.execSQL("ALTER TABLE `users` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `users` SET `updatedAt` = `createdAt` WHERE `updatedAt` = 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_tombstones` (
+                        `syncKey` TEXT NOT NULL,
+                        `entityType` TEXT NOT NULL,
+                        `deletedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`syncKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         private val INITIAL_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -412,7 +482,7 @@ abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
                     MercaditoDatabase::class.java,
                     "mercadito_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(INITIAL_CALLBACK)
                     .build()
                     .also { INSTANCE = it }

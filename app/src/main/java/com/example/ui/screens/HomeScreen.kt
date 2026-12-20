@@ -20,10 +20,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.TrendingUp
@@ -200,6 +202,100 @@ fun HomeScreen(
                                 bg = Color(0xFFB83227).copy(alpha = 0.50f)
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Dinero en caja hoy: Total + Desglose Efectivo vs Transferencia
+        item {
+            val openingCash = state.activeCashSession
+                ?.takeIf { it.dateKey == state.todayKey }
+                ?.openingCash ?: 0.0
+            val cashSalesToday = today.cashSales
+            val transferSalesToday = today.transferSales
+            val totalCashInDrawer = openingCash + cashSalesToday
+            val totalExpectedAll = totalCashInDrawer + transferSalesToday
+
+            MarketCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_cash_breakdown_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Dinero total en caja hoy",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (openingCash > 0.0) {
+                                    "Incluye fondo inicial de ${FormatUtils.currency(openingCash, sym)}"
+                                } else {
+                                    "Ventas cobradas hoy (${today.saleCount})"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.mutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = FormatUtils.currency(totalExpectedAll, sym),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("home_total_cash_value")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        PaymentBreakdownTile(
+                            label = "Efectivo",
+                            value = FormatUtils.currency(totalCashInDrawer, sym),
+                            subtitle = if (openingCash > 0.0) {
+                                "Ventas: ${FormatUtils.currency(cashSalesToday, sym)} + fondo"
+                            } else {
+                                "Cobrado en efectivo"
+                            },
+                            icon = Icons.Rounded.Payments,
+                            container = ext.positiveContainer,
+                            tint = ext.positive,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_cash_only_tile")
+                        )
+                        PaymentBreakdownTile(
+                            label = "Transferencia",
+                            value = FormatUtils.currency(transferSalesToday, sym),
+                            subtitle = "Cobrado por transf.",
+                            icon = Icons.Rounded.AccountBalance,
+                            container = MaterialTheme.colorScheme.primaryContainer,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_transfer_only_tile")
+                        )
                     }
                 }
             }
@@ -457,6 +553,66 @@ private fun HeroPill(label: String, value: String, bg: Color) {
             color = Color.White,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+@Composable
+private fun PaymentBreakdownTile(
+    label: String,
+    value: String,
+    subtitle: String,
+    icon: ImageVector,
+    container: Color,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = container.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.16f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tint,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MercaditoTokens.colors.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

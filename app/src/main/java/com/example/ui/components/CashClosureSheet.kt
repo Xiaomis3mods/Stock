@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,7 +72,9 @@ fun CashClosureSheet(
         onSaved: (CashClosureEntity) -> Unit
     ) -> Unit,
     onSharePdf: (CashClosureEntity) -> Unit,
-    onSavePdf: (CashClosureEntity) -> Unit
+    onSavePdf: (CashClosureEntity) -> Unit,
+    onPrintClosureTicket: (CashClosureEntity) -> Unit = {},
+    onPrintDailySalesTicket: () -> Unit = {}
 ) {
     val ext = MercaditoTokens.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -163,25 +166,51 @@ fun CashClosureSheet(
                 }
 
                 Button(
-                    onClick = { onSharePdf(currentSaved) },
+                    onClick = { onPrintClosureTicket(currentSaved) },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
-                        .testTag("closure_share_pdf_button")
+                        .testTag("closure_print_ticket_button")
                 ) {
-                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Compartir cierre en PDF")
+                    Text("Imprimir ticket de cierre")
                 }
                 OutlinedButton(
-                    onClick = { onSavePdf(currentSaved) },
+                    onClick = onPrintDailySalesTicket,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
+                        .testTag("closure_print_daily_sales_button")
                 ) {
-                    Text("Guardar PDF en el dispositivo")
+                    Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Imprimir ventas del día (ticket)")
+                }
+                if (isAdmin) {
+                    OutlinedButton(
+                        onClick = { onSharePdf(currentSaved) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("closure_share_pdf_button")
+                    ) {
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Compartir cierre en PDF")
+                    }
+                    OutlinedButton(
+                        onClick = { onSavePdf(currentSaved) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text("Guardar PDF en el dispositivo")
+                    }
                 }
                 OutlinedButton(
                     onClick = onDismiss,
@@ -476,9 +505,12 @@ fun CashClosureSheet(
 fun CashClosureDetailSheet(
     closure: CashClosureEntity,
     currencySymbol: String,
+    isAdmin: Boolean = true,
     onDismiss: () -> Unit,
     onSharePdf: () -> Unit,
-    onSavePdf: () -> Unit
+    onSavePdf: () -> Unit,
+    onPrintClosureTicket: () -> Unit = {},
+    onPrintDailySalesTicket: () -> Unit = {}
 ) {
     val ext = MercaditoTokens.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -534,20 +566,40 @@ fun CashClosureDetailSheet(
                 Text("Nota: ${closure.note}", style = MaterialTheme.typography.bodySmall, color = ext.mutedText)
             }
             Button(
-                onClick = onSharePdf,
+                onClick = onPrintClosureTicket,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
-                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Compartir PDF del cierre")
+                Text("Imprimir ticket de cierre")
             }
             OutlinedButton(
-                onClick = onSavePdf,
+                onClick = onPrintDailySalesTicket,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
-                Text("Guardar PDF")
+                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Imprimir ventas del día (ticket)")
+            }
+            if (isAdmin) {
+                OutlinedButton(
+                    onClick = onSharePdf,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Compartir PDF del cierre")
+                }
+                OutlinedButton(
+                    onClick = onSavePdf,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Text("Guardar PDF")
+                }
             }
         }
     }

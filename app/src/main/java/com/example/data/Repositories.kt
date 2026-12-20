@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.example.util.ProductPhotoManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 data class BusinessSettings(
     val businessName: String = "Mi Mercado",
@@ -231,6 +233,7 @@ class MarketRepository(
     private val userDao = database.userDao()
     private val cashClosureDao = database.cashClosureDao()
     private val cashRegisterSessionDao = database.cashRegisterSessionDao()
+    private val tombstoneDao = database.syncTombstoneDao()
 
     val categories: Flow<List<CategoryEntity>> = categoryDao.observeAll()
     val units: Flow<List<UnitEntity>> = unitDao.observeAll()
@@ -239,6 +242,7 @@ class MarketRepository(
     val users: Flow<List<UserEntity>> = userDao.observeAll()
     val cashClosures: Flow<List<CashClosureEntity>> = cashClosureDao.observeAll()
     val cashRegisterSessions: Flow<List<CashRegisterSessionEntity>> = cashRegisterSessionDao.observeAll()
+    val tombstones: Flow<List<SyncTombstoneEntity>> = tombstoneDao.observeAll()
 
     suspend fun ensureDefaultCategoriesIfEmpty() {
         if (categoryDao.getAll().isEmpty()) {
@@ -257,7 +261,10 @@ class MarketRepository(
         if (clean.isBlank()) return OperationResult.Error("Escribe el nombre o abreviatura de la unidad.")
         val existing = unitDao.getByName(clean)
         if (existing != null) return OperationResult.Error("La unidad \"$clean\" ya existe.")
-        unitDao.insert(UnitEntity(name = clean))
+        database.withTransaction {
+            tombstoneDao.deleteByKey(unitTombstoneKey(clean))
+            unitDao.insert(UnitEntity(name = clean))
+        }
         return OperationResult.Success("Unidad \"$clean\" agregada.")
     }
 
@@ -268,10 +275,18 @@ class MarketRepository(
         if (existing != null && existing.id != unit.id) {
             return OperationResult.Error("Ya existe otra unidad llamada \"$clean\".")
         }
+        val now = System.currentTimeMillis()
         database.withTransaction {
             unitDao.update(unit.copy(name = clean))
             productDao.renameUnit(unit.name, clean)
+            productDao.getAll().filter { it.unit == clean }.forEach { p ->
+                productDao.update(p.copy(updatedAt = maxOf(now, p.updatedAt + 1L)))
+            }
             movementDao.renameUnit(unit.name, clean)
+            if (!unit.name.equals(clean, ignoreCase = true)) {
+                tombstoneDao.upsert(SyncTombstoneEntity(unitTombstoneKey(unit.name), TombstoneType.UNIT, now))
+                tombstoneDao.deleteByKey(unitTombstoneKey(clean))
+            }
         }
         return OperationResult.Success("Unidad actualizada a \"$clean\".")
     }
@@ -280,7 +295,12 @@ class MarketRepository(
         if (unitDao.getAll().size <= 1) {
             return OperationResult.Error("Debe existir al menos una unidad de medida.")
         }
-        unitDao.delete(unit)
+        database.withTransaction {
+            unitDao.delete(unit)
+            tombstoneDao.upsert(
+                SyncTombstoneEntity(unitTombstoneKey(unit.name), TombstoneType.UNIT, System.currentTimeMillis())
+            )
+        }
         return OperationResult.Success("Unidad \"${unit.name}\" eliminada.")
     }
 
@@ -289,7 +309,10 @@ class MarketRepository(
         if (clean.isBlank()) return OperationResult.Error("Escribe el nombre de la categoría.")
         val existing = categoryDao.getByName(clean)
         if (existing != null) return OperationResult.Error("La categoría \"$clean\" ya existe.")
-        categoryDao.insert(CategoryEntity(name = clean))
+        database.withTransaction {
+            tombstoneDao.deleteByKey(categoryTombstoneKey(clean))
+            categoryDao.insert(CategoryEntity(name = clean))
+        }
         return OperationResult.Success("Categoría \"$clean\" agregada.")
     }
 
@@ -300,16 +323,29 @@ class MarketRepository(
         if (existing != null && existing.id != category.id) {
             return OperationResult.Error("Ya existe otra categoría llamada \"$clean\".")
         }
+        val now = System.currentTimeMillis()
         database.withTransaction {
             categoryDao.update(category.copy(name = clean))
             productDao.renameCategory(category.name, clean)
+            productDao.getAll().filter { it.category == clean }.forEach { p ->
+                productDao.update(p.copy(updatedAt = maxOf(now, p.updatedAt + 1L)))
+            }
             movementDao.renameCategory(category.name, clean)
+            if (!category.name.equals(clean, ignoreCase = true)) {
+                tombstoneDao.upsert(SyncTombstoneEntity(categoryTombstoneKey(category.name), TombstoneType.CATEGORY, now))
+                tombstoneDao.deleteByKey(categoryTombstoneKey(clean))
+            }
         }
         return OperationResult.Success("Categoría actualizada a \"$clean\".")
     }
 
     suspend fun deleteCategory(category: CategoryEntity): OperationResult {
-        categoryDao.delete(category)
+        database.withTransaction {
+            categoryDao.delete(category)
+            tombstoneDao.upsert(
+                SyncTombstoneEntity(categoryTombstoneKey(category.name), TombstoneType.CATEGORY, System.currentTimeMillis())
+            )
+        }
         return OperationResult.Success("Categoría \"${category.name}\" eliminada.")
     }
 
@@ -321,7 +357,9 @@ class MarketRepository(
         salePrice: Double,
         initialStock: Double,
         minStock: Double,
-        notes: String
+        notes: String,
+        imageFileName: String = "",
+        imageUpdatedAt: Long = 0L
     ): OperationResult {
         val cleanName = name.trim()
         if (cleanName.isBlank()) return OperationResult.Error("Escribe el nombre del producto.")
@@ -330,6 +368,13 @@ class MarketRepository(
 
         return database.withTransaction {
             val now = System.currentTimeMillis()
+            val cleanImage = imageFileName.trim()
+            val effectiveImgUpdated = if (cleanImage.isNotBlank()) {
+                if (imageUpdatedAt > 0L) imageUpdatedAt else now
+            } else {
+                0L
+            }
+            val syncKey = "p_${UUID.randomUUID()}"
             val productId = productDao.insert(
                 ProductEntity(
                     name = cleanName,
@@ -341,7 +386,10 @@ class MarketRepository(
                     minStock = minStock,
                     notes = notes.trim(),
                     createdAt = now,
-                    updatedAt = now
+                    updatedAt = now,
+                    imageFileName = cleanImage,
+                    imageUpdatedAt = effectiveImgUpdated,
+                    syncKey = syncKey
                 )
             )
             if (initialStock > 0.0) {
@@ -376,18 +424,52 @@ class MarketRepository(
         if (product.minStock < 0.0) {
             return OperationResult.Error("El stock mínimo no puede ser negativo.")
         }
+        val now = System.currentTimeMillis()
+        val effectiveSyncKey = product.syncKey.ifBlank { "p_${product.id}_${product.createdAt}" }
+        val cleanImage = product.imageFileName.trim()
         productDao.update(
             product.copy(
                 name = cleanName,
                 notes = product.notes.trim(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = maxOf(now, product.updatedAt + 1L),
+                imageFileName = cleanImage,
+                imageUpdatedAt = if (cleanImage.isNotBlank()) product.imageUpdatedAt.takeIf { it > 0L } ?: now else now,
+                syncKey = effectiveSyncKey
             )
         )
         return OperationResult.Success("Producto actualizado.")
     }
 
-    suspend fun deleteProduct(product: ProductEntity): OperationResult {
-        productDao.delete(product)
+    suspend fun deleteProduct(product: ProductEntity, context: Context? = null): OperationResult {
+        val now = System.currentTimeMillis()
+        val effectiveKey = productSyncKey(product)
+        val legacyNameKey = productNameTombstoneKey(product.name)
+        database.withTransaction {
+            productDao.delete(product)
+            tombstoneDao.upsert(
+                SyncTombstoneEntity(
+                    syncKey = effectiveKey,
+                    entityType = TombstoneType.PRODUCT,
+                    deletedAt = maxOf(now, product.updatedAt + 1L)
+                )
+            )
+            // Also record fallback key when legacy rows have no syncKey yet on peer devices
+            if (legacyNameKey != effectiveKey && product.syncKey.isBlank()) {
+                tombstoneDao.upsert(
+                    SyncTombstoneEntity(
+                        syncKey = legacyNameKey,
+                        entityType = TombstoneType.PRODUCT,
+                        deletedAt = maxOf(now, product.updatedAt + 1L)
+                    )
+                )
+            }
+        }
+        if (context != null && product.imageFileName.isNotBlank()) {
+            val stillUsed = productDao.getAll().any { it.imageFileName == product.imageFileName }
+            if (!stillUsed) {
+                ProductPhotoManager.deletePhoto(context, product.imageFileName)
+            }
+        }
         return OperationResult.Success("Producto eliminado del catálogo.")
     }
 
@@ -398,7 +480,12 @@ class MarketRepository(
         customUnitPrice: Double? = null,
         reason: String = "",
         dateKey: String = todayDateKey(),
-        performedBy: String = ""
+        performedBy: String = "",
+        paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        cashAmount: Double? = null,
+        transferAmount: Double? = null,
+        tenderedAmount: Double? = null,
+        changeAmount: Double = 0.0
     ): OperationResult {
         if (quantity <= 0.0) {
             return OperationResult.Error("La cantidad debe ser mayor a cero.")
@@ -434,8 +521,23 @@ class MarketRepository(
                 else -> 0.0
             }
 
+            val resolvedCash = if (type == MovementType.SALE) {
+                cashAmount ?: when (paymentMethod) {
+                    PaymentMethod.CASH -> totalAmount
+                    PaymentMethod.TRANSFER -> 0.0
+                    PaymentMethod.MIXED -> totalAmount
+                }
+            } else 0.0
+            val resolvedTransfer = if (type == MovementType.SALE) {
+                transferAmount ?: when (paymentMethod) {
+                    PaymentMethod.CASH -> 0.0
+                    PaymentMethod.TRANSFER -> totalAmount
+                    PaymentMethod.MIXED -> 0.0
+                }
+            } else 0.0
+
             val now = System.currentTimeMillis()
-            productDao.update(product.copy(stock = safeStock, updatedAt = now))
+            productDao.update(product.copy(stock = safeStock, updatedAt = maxOf(now, product.updatedAt + 1L)))
             movementDao.insert(
                 MovementEntity(
                     productId = product.id,
@@ -451,7 +553,12 @@ class MarketRepository(
                     reason = cleanReason,
                     dateKey = dateKey,
                     timestamp = now,
-                    performedBy = performedBy.trim()
+                    performedBy = performedBy.trim(),
+                    paymentMethod = paymentMethod,
+                    cashAmount = resolvedCash.coerceAtLeast(0.0),
+                    transferAmount = resolvedTransfer.coerceAtLeast(0.0),
+                    tenderedAmount = tenderedAmount?.coerceAtLeast(0.0),
+                    changeAmount = changeAmount.coerceAtLeast(0.0)
                 )
             )
             val label = when (type) {
@@ -470,7 +577,13 @@ class MarketRepository(
         discountAmount: Double = 0.0,
         note: String = "",
         dateKey: String = todayDateKey(),
-        performedBy: String = ""
+        performedBy: String = "",
+        paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        cashAmount: Double? = null,
+        transferAmount: Double? = null,
+        tenderedAmount: Double? = null,
+        changeAmount: Double = 0.0,
+        saleTimestamp: Long = System.currentTimeMillis()
     ): OperationResult {
         if (items.isEmpty()) return OperationResult.Error("El ticket está vacío.")
 
@@ -492,8 +605,16 @@ class MarketRepository(
             val rawSubtotal = loaded.sumOf { (p, qty) -> p.salePrice * qty }
             val safeDiscount = discountAmount.coerceIn(0.0, rawSubtotal)
             val discountFactor = if (rawSubtotal > 0.0) (rawSubtotal - safeDiscount) / rawSubtotal else 1.0
+            val finalTotal = (rawSubtotal - safeDiscount).coerceAtLeast(0.0)
 
-            val now = System.currentTimeMillis()
+            val safeCashTotal = (cashAmount ?: when (paymentMethod) {
+                PaymentMethod.CASH -> finalTotal
+                PaymentMethod.TRANSFER -> 0.0
+                PaymentMethod.MIXED -> finalTotal
+            }).coerceIn(0.0, finalTotal)
+            val safeTransferTotal = (transferAmount ?: (finalTotal - safeCashTotal)).coerceIn(0.0, finalTotal)
+
+            val now = saleTimestamp
             val cleanNote = note.trim()
             val finalReason = buildString {
                 if (cleanNote.isNotBlank()) append(cleanNote)
@@ -503,12 +624,28 @@ class MarketRepository(
                 }
             }
 
-            loaded.forEach { (product, qty) ->
+            var remainingCash = safeCashTotal
+            var remainingTransfer = safeTransferTotal
+            loaded.forEachIndexed { idx, (product, qty) ->
                 val newStock = (product.stock - qty).coerceAtLeast(0.0)
                 val effectiveUnitPrice = product.salePrice * discountFactor
                 val totalAmount = effectiveUnitPrice * qty
                 val profit = (effectiveUnitPrice - product.costPrice) * qty
-                productDao.update(product.copy(stock = newStock, updatedAt = now))
+                val isLast = idx == loaded.lastIndex
+                val lineCash = if (isLast) {
+                    remainingCash.coerceIn(0.0, totalAmount)
+                } else {
+                    val share = if (finalTotal > 0.0) (totalAmount / finalTotal) * safeCashTotal else 0.0
+                    share.coerceIn(0.0, totalAmount).also { remainingCash = (remainingCash - it).coerceAtLeast(0.0) }
+                }
+                val lineTransfer = if (isLast) {
+                    remainingTransfer.coerceIn(0.0, (totalAmount - lineCash).coerceAtLeast(0.0))
+                } else {
+                    (totalAmount - lineCash).coerceAtLeast(0.0).also {
+                        remainingTransfer = (remainingTransfer - it).coerceAtLeast(0.0)
+                    }
+                }
+                productDao.update(product.copy(stock = newStock, updatedAt = maxOf(now, product.updatedAt + 1L)))
                 movementDao.insert(
                     MovementEntity(
                         productId = product.id,
@@ -524,18 +661,23 @@ class MarketRepository(
                         reason = finalReason,
                         dateKey = dateKey,
                         timestamp = now,
-                        performedBy = performedBy.trim()
+                        performedBy = performedBy.trim(),
+                        paymentMethod = paymentMethod,
+                        cashAmount = lineCash,
+                        transferAmount = lineTransfer,
+                        tenderedAmount = tenderedAmount?.coerceAtLeast(0.0),
+                        changeAmount = changeAmount.coerceAtLeast(0.0)
                     )
                 )
             }
-            val finalTotal = (rawSubtotal - safeDiscount).coerceAtLeast(0.0)
             OperationResult.Success(
-                "Venta cobrada: ${loaded.size} producto(s) · ${String.format(Locale.US, "%.2f", finalTotal)}"
+                "Venta cobrada (${paymentMethod.label}): ${loaded.size} producto(s) · ${String.format(Locale.US, "%.2f", finalTotal)}"
             )
         }
     }
 
     suspend fun undoMovement(movement: MovementEntity): OperationResult {
+        val now = System.currentTimeMillis()
         return database.withTransaction {
             val product = movement.productId?.let { productDao.getById(it) }
             if (product != null) {
@@ -544,9 +686,16 @@ class MarketRepository(
                 } else {
                     (product.stock - movement.quantity).coerceAtLeast(0.0)
                 }
-                productDao.update(product.copy(stock = revertedStock, updatedAt = System.currentTimeMillis()))
+                productDao.update(product.copy(stock = revertedStock, updatedAt = maxOf(now, product.updatedAt + 1L)))
             }
             movementDao.delete(movement)
+            tombstoneDao.upsert(
+                SyncTombstoneEntity(
+                    syncKey = movementNaturalKey(movement),
+                    entityType = TombstoneType.MOVEMENT,
+                    deletedAt = now
+                )
+            )
             OperationResult.Success("Movimiento revertido y eliminado.")
         }
     }
@@ -564,15 +713,20 @@ class MarketRepository(
         require(rawPassword.length >= 4) { "La contraseña debe tener al menos 4 caracteres." }
         require(userDao.getByUsername(cleanUser) == null) { "Ya existe un perfil con el usuario \"$cleanUser\"." }
         val hash = com.example.util.PasswordHasher.hashPassword(rawPassword)
+        val now = System.currentTimeMillis()
         val entity = UserEntity(
             username = cleanUser,
             displayName = cleanName,
             role = role,
             passwordHash = hash,
             isActive = true,
-            createdAt = System.currentTimeMillis()
+            createdAt = now,
+            updatedAt = now
         )
-        val id = userDao.insert(entity)
+        val id = database.withTransaction {
+            tombstoneDao.deleteByKey(userTombstoneKey(cleanUser))
+            userDao.insert(entity)
+        }
         entity.copy(id = id)
     }
 
@@ -613,11 +767,13 @@ class MarketRepository(
         } else {
             user.passwordHash
         }
+        val now = System.currentTimeMillis()
         userDao.update(
             user.copy(
                 displayName = cleanName,
                 passwordHash = finalHash,
-                isActive = isActive
+                isActive = isActive,
+                updatedAt = maxOf(now, user.updatedAt + 1L)
             )
         )
         return OperationResult.Success("Perfil \"$cleanName\" actualizado.")
@@ -630,7 +786,17 @@ class MarketRepository(
                 return OperationResult.Error("No puedes eliminar el único administrador activo.")
             }
         }
-        userDao.delete(user)
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            userDao.delete(user)
+            tombstoneDao.upsert(
+                SyncTombstoneEntity(
+                    syncKey = userTombstoneKey(user.username),
+                    entityType = TombstoneType.USER,
+                    deletedAt = maxOf(now, user.updatedAt + 1L)
+                )
+            )
+        }
         return OperationResult.Success("Perfil \"${user.displayName}\" eliminado.")
     }
 
@@ -712,25 +878,42 @@ class MarketRepository(
         }
     }
 
-    suspend fun buildBackupPayload(settings: BusinessSettings): BackupPayload {
+    suspend fun buildBackupPayload(
+        settings: BusinessSettings,
+        context: Context? = null,
+        includePhotos: Boolean = true
+    ): BackupPayload {
+        val allProducts = productDao.getAll()
+        val photosMap = if (context != null && includePhotos) {
+            val photoNames = allProducts.mapNotNull { it.imageFileName.takeIf(String::isNotBlank) }
+            ProductPhotoManager.encodePhotosToBase64Map(context, photoNames)
+        } else {
+            emptyMap()
+        }
         return BackupPayload(
-            schemaVersion = 3,
+            schemaVersion = 4,
             exportedAt = System.currentTimeMillis(),
             settings = settings,
             categories = categoryDao.getAll(),
-            products = productDao.getAll(),
+            products = allProducts,
             movements = movementDao.getAll(),
             users = userDao.getAll(),
             cashClosures = cashClosureDao.getAll(),
             units = unitDao.getAll(),
-            cashRegisterSessions = cashRegisterSessionDao.getAll()
+            cashRegisterSessions = cashRegisterSessionDao.getAll(),
+            tombstones = tombstoneDao.getAll(),
+            productPhotos = photosMap
         )
     }
 
     suspend fun restoreBackupPayload(
         payload: BackupPayload,
-        settingsRepository: SettingsRepository
+        settingsRepository: SettingsRepository,
+        context: Context? = null
     ): OperationResult {
+        if (context != null && payload.productPhotos.isNotEmpty()) {
+            ProductPhotoManager.writeSyncedPhotosFromBase64Map(context, payload.productPhotos)
+        }
         database.withTransaction {
             movementDao.deleteAll()
             productDao.deleteAll()
@@ -738,6 +921,7 @@ class MarketRepository(
             unitDao.deleteAll()
             cashClosureDao.deleteAll()
             cashRegisterSessionDao.deleteAll()
+            tombstoneDao.deleteAll()
 
             val categoriesToInsert = if (payload.categories.isNotEmpty()) {
                 payload.categories
@@ -754,7 +938,10 @@ class MarketRepository(
             unitDao.insertAll(unitsToInsert)
 
             if (payload.products.isNotEmpty()) {
-                productDao.insertAll(payload.products)
+                val withSyncKeys = payload.products.map { p ->
+                    if (p.syncKey.isBlank()) p.copy(syncKey = "p_${p.id}_${p.createdAt}") else p
+                }
+                productDao.insertAll(withSyncKeys)
             }
             if (payload.movements.isNotEmpty()) {
                 movementDao.insertAll(payload.movements)
@@ -768,6 +955,9 @@ class MarketRepository(
             if (payload.users.isNotEmpty()) {
                 userDao.deleteAll()
                 userDao.insertAll(payload.users)
+            }
+            if (payload.tombstones.isNotEmpty()) {
+                tombstoneDao.upsertAll(payload.tombstones)
             }
         }
         settingsRepository.updateSettings(
@@ -785,141 +975,285 @@ class MarketRepository(
     }
 
     /**
-     * Conflict-safe bidirectional merge for local WiFi LAN sync.
-     * Never deletes existing local data and accurately merges concurrent sales stock deltas.
+     * Full real-time bidirectional merge for local WiFi LAN sync.
+     * Propagates creations, edits, renames, user updates, payment details, product photos,
+     * AND deletions (via tombstones) across every connected device.
      */
     suspend fun mergeSyncPayload(
         payload: BackupPayload,
         settingsRepository: SettingsRepository,
-        remoteBusinessUpdatedAt: Long
+        remoteBusinessUpdatedAt: Long,
+        context: Context? = null
     ): Boolean {
+        val photosWritten = if (context != null && payload.productPhotos.isNotEmpty()) {
+            ProductPhotoManager.writeSyncedPhotosFromBase64Map(context, payload.productPhotos)
+        } else {
+            0
+        }
+
+        val orphanPhotoFiles = mutableListOf<String>()
+
         val dbChanged = database.withTransaction {
             var changed = false
 
-            // 1. Categories (union by case-insensitive name)
-            val existingCategories = categoryDao.getAll()
+            // 0. Merge tombstones first (newest deletedAt wins)
+            val tombstonesByKey = tombstoneDao.getAll()
+                .associateBy { it.syncKey }
+                .toMutableMap()
+            payload.tombstones.forEach { remoteTomb ->
+                val localTomb = tombstonesByKey[remoteTomb.syncKey]
+                if (localTomb == null || remoteTomb.deletedAt > localTomb.deletedAt) {
+                    tombstoneDao.upsert(remoteTomb)
+                    tombstonesByKey[remoteTomb.syncKey] = remoteTomb
+                    changed = true
+                }
+            }
+
+            fun isProductTombstoned(syncKey: String, name: String, updatedAt: Long): Boolean {
+                val tByKey = if (syncKey.isNotBlank()) tombstonesByKey[syncKey] else null
+                if (tByKey != null && tByKey.entityType == TombstoneType.PRODUCT && tByKey.deletedAt >= updatedAt) {
+                    return true
+                }
+                val tByName = tombstonesByKey[productNameTombstoneKey(name)]
+                return tByName != null && tByName.entityType == TombstoneType.PRODUCT && tByName.deletedAt >= updatedAt
+            }
+
+            fun isCategoryTombstoned(name: String): Boolean {
+                val t = tombstonesByKey[categoryTombstoneKey(name)]
+                return t != null && t.entityType == TombstoneType.CATEGORY
+            }
+
+            fun isUnitTombstoned(name: String): Boolean {
+                val t = tombstonesByKey[unitTombstoneKey(name)]
+                return t != null && t.entityType == TombstoneType.UNIT
+            }
+
+            fun isUserTombstoned(username: String, updatedAt: Long): Boolean {
+                val t = tombstonesByKey[userTombstoneKey(username)]
+                return t != null && t.entityType == TombstoneType.USER && t.deletedAt >= updatedAt
+            }
+
+            fun isMovementTombstoned(key: String): Boolean {
+                val t = tombstonesByKey[key]
+                return t != null && t.entityType == TombstoneType.MOVEMENT
+            }
+
+            // 1. Apply remote deletions for movements (and revert local stock ONLY if movement existed locally)
+            val localMovementsNow = movementDao.getAll().toMutableList()
+            val deletedMovementStockDeltas = mutableMapOf<Long, Double>()
+            localMovementsNow.toList().forEach { localMov ->
+                val mKey = movementNaturalKey(localMov)
+                if (isMovementTombstoned(mKey)) {
+                    localMov.productId?.let { pid ->
+                        val revertDelta = if (localMov.type.isOutgoing) localMov.quantity else -localMov.quantity
+                        deletedMovementStockDeltas[pid] = (deletedMovementStockDeltas[pid] ?: 0.0) + revertDelta
+                    }
+                    movementDao.delete(localMov)
+                    localMovementsNow.remove(localMov)
+                    changed = true
+                }
+            }
+
+            // Apply reverted stock deltas before checking product tombstones/merges
+            deletedMovementStockDeltas.forEach { (pid, revertDelta) ->
+                val prod = productDao.getById(pid)
+                if (prod != null) {
+                    val safeStock = (prod.stock + revertDelta).coerceAtLeast(0.0)
+                    productDao.update(prod.copy(stock = safeStock, updatedAt = prod.updatedAt))
+                }
+            }
+
+            // 2. Apply remote deletions for local products
+            val localProductsAfterDelete = productDao.getAll().toMutableList()
+            localProductsAfterDelete.toList().forEach { localProd ->
+                if (isProductTombstoned(localProd.syncKey, localProd.name, localProd.updatedAt)) {
+                    if (localProd.imageFileName.isNotBlank()) {
+                        orphanPhotoFiles.add(localProd.imageFileName)
+                    }
+                    productDao.delete(localProd)
+                    localProductsAfterDelete.remove(localProd)
+                    changed = true
+                }
+            }
+
+            // 3. Apply remote deletions + merge categories
+            val localCategories = categoryDao.getAll().toMutableList()
+            localCategories.toList().forEach { localCat ->
+                if (isCategoryTombstoned(localCat.name)) {
+                    categoryDao.delete(localCat)
+                    localCategories.remove(localCat)
+                    changed = true
+                }
+            }
+            val existingCategoryNames = localCategories
                 .map { it.name.trim().lowercase(Locale.US) }
                 .toMutableSet()
             payload.categories.forEach { cat ->
                 val clean = cat.name.trim()
                 val key = clean.lowercase(Locale.US)
-                if (clean.isNotBlank() && existingCategories.add(key)) {
+                if (clean.isNotBlank() && !isCategoryTombstoned(clean) && existingCategoryNames.add(key)) {
                     categoryDao.insert(CategoryEntity(name = clean))
                     changed = true
                 }
             }
 
-            // 2. Units (union by case-insensitive name)
-            val existingUnits = unitDao.getAll()
+            // 4. Apply remote deletions + merge units (never drop last unit)
+            val localUnits = unitDao.getAll().toMutableList()
+            localUnits.toList().forEach { localUnit ->
+                if (localUnits.size > 1 && isUnitTombstoned(localUnit.name)) {
+                    unitDao.delete(localUnit)
+                    localUnits.remove(localUnit)
+                    changed = true
+                }
+            }
+            val existingUnitNames = localUnits
                 .map { it.name.trim().lowercase(Locale.US) }
                 .toMutableSet()
             payload.units.forEach { unit ->
                 val clean = unit.name.trim()
                 val key = clean.lowercase(Locale.US)
-                if (clean.isNotBlank() && existingUnits.add(key)) {
+                if (clean.isNotBlank() && !isUnitTombstoned(clean) && existingUnitNames.add(key)) {
                     unitDao.insert(UnitEntity(name = clean))
                     changed = true
                 }
             }
 
-            // 3. Users (union by lowercase username; keep existing local users safe)
-            val existingUsersByName = userDao.getAll()
+            // 5. Apply remote deletions + merge/update users
+            val localUsers = userDao.getAll().toMutableList()
+            localUsers.toList().forEach { localUser ->
+                if (isUserTombstoned(localUser.username, localUser.updatedAt)) {
+                    val activeAdmins = localUsers.count { it.role == UserRole.ADMIN && it.isActive }
+                    val isLastAdmin = localUser.role == UserRole.ADMIN && localUser.isActive && activeAdmins <= 1
+                    if (!isLastAdmin) {
+                        userDao.delete(localUser)
+                        localUsers.remove(localUser)
+                        changed = true
+                    }
+                }
+            }
+            val existingUsersByName = localUsers
                 .associateBy { it.username.trim().lowercase(Locale.US) }
                 .toMutableMap()
             payload.users.forEach { remoteUser ->
                 val uname = remoteUser.username.trim().lowercase(Locale.US)
                 if (uname.isBlank() || remoteUser.passwordHash.isBlank()) return@forEach
+                if (isUserTombstoned(uname, remoteUser.updatedAt)) return@forEach
                 val local = existingUsersByName[uname]
                 if (local == null) {
                     val insertedId = userDao.insert(remoteUser.copy(id = 0, username = uname))
                     existingUsersByName[uname] = remoteUser.copy(id = insertedId, username = uname)
                     changed = true
+                } else if (remoteUser.updatedAt > local.updatedAt) {
+                    val updated = local.copy(
+                        displayName = remoteUser.displayName.trim().ifBlank { local.displayName },
+                        role = remoteUser.role,
+                        passwordHash = remoteUser.passwordHash,
+                        isActive = remoteUser.isActive,
+                        updatedAt = remoteUser.updatedAt
+                    )
+                    if (updated != local) {
+                        userDao.update(updated)
+                        existingUsersByName[uname] = updated
+                        changed = true
+                    }
                 }
             }
 
-            // 4. Products (match by lowercase name; track newly inserted vs pre-existing)
-            val localProductsByName = productDao.getAll()
+            // 6. Products (match by syncKey first, fallback lowercase name; support renames & photos)
+            val localBySyncKey = localProductsAfterDelete
+                .filter { it.syncKey.isNotBlank() }
+                .associateBy { it.syncKey }
+                .toMutableMap()
+            val localByName = localProductsAfterDelete
                 .associateBy { it.name.trim().lowercase(Locale.US) }
                 .toMutableMap()
-            val newlyInsertedProductNames = mutableSetOf<String>()
-            val pendingMetaUpdates = mutableMapOf<String, ProductEntity>()
+            val localById = localProductsAfterDelete
+                .associateBy { it.id }
+                .toMutableMap()
+
+            val newlyInsertedIds = mutableSetOf<Long>()
+            val pendingMetaUpdates = mutableMapOf<Long, ProductEntity>()
+
             payload.products.forEach { remoteProd ->
                 val cleanName = remoteProd.name.trim()
-                val key = cleanName.lowercase(Locale.US)
                 if (cleanName.isBlank()) return@forEach
-                val local = localProductsByName[key]
-                if (local == null) {
-                    val insertedId = productDao.insert(remoteProd.copy(id = 0, name = cleanName))
-                    val saved = remoteProd.copy(id = insertedId, name = cleanName)
-                    localProductsByName[key] = saved
-                    newlyInsertedProductNames.add(key)
+                if (isProductTombstoned(remoteProd.syncKey, cleanName, remoteProd.updatedAt)) return@forEach
+                val rKey = cleanName.lowercase(Locale.US)
+                val matchedLocal = (if (remoteProd.syncKey.isNotBlank()) localBySyncKey[remoteProd.syncKey] else null)
+                    ?: localByName[rKey]
+                if (matchedLocal == null) {
+                    val resolvedSyncKey = remoteProd.syncKey.ifBlank { "p_${remoteProd.id}_${remoteProd.createdAt}" }
+                    val insertedId = productDao.insert(
+                        remoteProd.copy(id = 0, name = cleanName, syncKey = resolvedSyncKey)
+                    )
+                    val saved = remoteProd.copy(id = insertedId, name = cleanName, syncKey = resolvedSyncKey)
+                    localById[insertedId] = saved
+                    localBySyncKey[resolvedSyncKey] = saved
+                    localByName[rKey] = saved
+                    newlyInsertedIds.add(insertedId)
                     changed = true
-                } else if (remoteProd.updatedAt > local.updatedAt) {
-                    pendingMetaUpdates[key] = remoteProd
+                } else {
+                    if (remoteProd.updatedAt > matchedLocal.updatedAt ||
+                        (remoteProd.imageUpdatedAt > matchedLocal.imageUpdatedAt && remoteProd.imageFileName != matchedLocal.imageFileName)
+                    ) {
+                        pendingMetaUpdates[matchedLocal.id] = remoteProd
+                    }
                 }
             }
 
-            // 5. Movements (union append-only events by natural key; compute stock deltas for pre-existing products)
-            fun movementKey(
-                timestamp: Long,
-                productName: String,
-                type: MovementType,
-                quantity: Double,
-                performedBy: String
-            ): String {
-                val qtyStr = String.format(Locale.US, "%.4f", quantity)
-                return "$timestamp|${productName.trim().lowercase(Locale.US)}|${type.name}|$qtyStr|${performedBy.trim().lowercase(Locale.US)}"
-            }
-
-            val existingMovs = movementDao.getAll()
-            val existingMovKeys = existingMovs
-                .map { movementKey(it.timestamp, it.productName, it.type, it.quantity, it.performedBy) }
+            // 7. Movements (union append-only events excluding tombstoned; compute stock deltas for pre-existing products)
+            val existingMovKeys = localMovementsNow
+                .map { movementNaturalKey(it) }
                 .toMutableSet()
-            val latestLocalMovByProduct = existingMovs
-                .groupBy { it.productName.trim().lowercase(Locale.US) }
-                .mapValues { (_, list) -> list.maxOfOrNull { it.timestamp } ?: 0L }
+            val latestLocalMovByProductId = localMovementsNow
+                .mapNotNull { m -> m.productId?.let { it to m.timestamp } }
+                .groupBy({ it.first }, { it.second })
+                .mapValues { (_, list) -> list.maxOrNull() ?: 0L }
 
-            val stockDeltaByProductName = mutableMapOf<String, Double>()
+            val stockDeltaByProductId = mutableMapOf<Long, Double>()
             payload.movements.forEach { remoteMov ->
-                val key = movementKey(
-                    remoteMov.timestamp,
-                    remoteMov.productName,
-                    remoteMov.type,
-                    remoteMov.quantity,
-                    remoteMov.performedBy
-                )
+                val key = movementNaturalKey(remoteMov)
+                if (isMovementTombstoned(key)) return@forEach
                 if (existingMovKeys.add(key)) {
                     val prodKey = remoteMov.productName.trim().lowercase(Locale.US)
-                    val matchedProduct = localProductsByName[prodKey]
+                    val matchedProduct = localByName[prodKey]
                     movementDao.insert(
                         remoteMov.copy(
                             id = 0,
                             productId = matchedProduct?.id
                         )
                     )
-                    if (matchedProduct != null && prodKey !in newlyInsertedProductNames) {
+                    if (matchedProduct != null && matchedProduct.id !in newlyInsertedIds) {
                         val delta = if (remoteMov.type.isOutgoing) -remoteMov.quantity else remoteMov.quantity
-                        stockDeltaByProductName[prodKey] = (stockDeltaByProductName[prodKey] ?: 0.0) + delta
+                        stockDeltaByProductId[matchedProduct.id] =
+                            (stockDeltaByProductId[matchedProduct.id] ?: 0.0) + delta
                     }
                     changed = true
                 }
             }
 
-            // Apply merged metadata + delta-adjusted stock to pre-existing products
-            val productsToUpdate = (pendingMetaUpdates.keys + stockDeltaByProductName.keys).distinct()
-            productsToUpdate.forEach { prodKey ->
-                val local = localProductsByName[prodKey] ?: return@forEach
-                val remoteMeta = pendingMetaUpdates[prodKey]
-                val delta = stockDeltaByProductName[prodKey] ?: 0.0
+            // 8. Apply merged metadata (name, category, unit, prices, photo, syncKey) + delta-adjusted stock
+            val productIdsToUpdate = (pendingMetaUpdates.keys + stockDeltaByProductId.keys).distinct()
+            productIdsToUpdate.forEach { pid ->
+                val local = localById[pid] ?: return@forEach
+                val remoteMeta = pendingMetaUpdates[pid]
+                val delta = stockDeltaByProductId[pid] ?: 0.0
                 val hasDelta = kotlin.math.abs(delta) > 0.00001
                 val updatedStock = when {
                     hasDelta -> (local.stock + delta).coerceAtLeast(0.0)
-                    remoteMeta != null && (latestLocalMovByProduct[prodKey] ?: 0L) <= remoteMeta.updatedAt ->
+                    remoteMeta != null && (latestLocalMovByProductId[pid] ?: 0L) <= remoteMeta.updatedAt ->
                         remoteMeta.stock.coerceAtLeast(0.0)
                     else -> local.stock
                 }
                 val mergedProduct = if (remoteMeta != null) {
+                    val preferRemoteImage = remoteMeta.imageUpdatedAt >= local.imageUpdatedAt
+                    val nextImage = if (preferRemoteImage) remoteMeta.imageFileName.trim() else local.imageFileName
+                    val nextImageUpdated = maxOf(local.imageUpdatedAt, remoteMeta.imageUpdatedAt)
+                    if (preferRemoteImage && local.imageFileName.isNotBlank() && local.imageFileName != nextImage) {
+                        orphanPhotoFiles.add(local.imageFileName)
+                    }
                     local.copy(
+                        name = remoteMeta.name.trim().ifBlank { local.name },
                         category = remoteMeta.category,
                         unit = remoteMeta.unit,
                         costPrice = remoteMeta.costPrice,
@@ -927,7 +1261,10 @@ class MarketRepository(
                         stock = updatedStock,
                         minStock = remoteMeta.minStock,
                         notes = remoteMeta.notes,
-                        updatedAt = maxOf(local.updatedAt, remoteMeta.updatedAt)
+                        updatedAt = maxOf(local.updatedAt, remoteMeta.updatedAt),
+                        imageFileName = nextImage,
+                        imageUpdatedAt = nextImageUpdated,
+                        syncKey = local.syncKey.ifBlank { remoteMeta.syncKey }
                     )
                 } else {
                     local.copy(
@@ -941,7 +1278,7 @@ class MarketRepository(
                 }
             }
 
-            // 6. Cash closures (union by closedAt + closedByName + totalSales)
+            // 9. Cash closures (union by closedAt + closedByName + totalSales)
             fun closureKey(closedAt: Long, closedByName: String, totalSales: Double): String {
                 return "$closedAt|${closedByName.trim().lowercase(Locale.US)}|${String.format(Locale.US, "%.2f", totalSales)}"
             }
@@ -957,7 +1294,7 @@ class MarketRepository(
                 }
             }
 
-            // 7. Cash register sessions (match by openedAt + openedByName; prefer closed state if closed anywhere)
+            // 10. Cash register sessions (match by openedAt + openedByName; prefer closed state if closed anywhere)
             fun sessionKey(openedAt: Long, openedByName: String): String {
                 return "$openedAt|${openedByName.trim().lowercase(Locale.US)}"
             }
@@ -1008,15 +1345,30 @@ class MarketRepository(
             changed
         }
 
+        if (context != null && orphanPhotoFiles.isNotEmpty()) {
+            val activePhotos = productDao.getAll().map { it.imageFileName }.toSet()
+            orphanPhotoFiles.distinct().forEach { fileName ->
+                if (fileName !in activePhotos) {
+                    ProductPhotoManager.deletePhoto(context, fileName)
+                }
+            }
+        }
+
         val settingsChanged = settingsRepository.mergeRemoteBusinessProfile(
             remote = payload.settings,
             remoteUpdatedAt = remoteBusinessUpdatedAt
         )
-        return dbChanged || settingsChanged
+        return dbChanged || settingsChanged || photosWritten > 0
     }
 
     suspend fun clearAllMovements(): OperationResult {
         database.withTransaction {
+            val now = System.currentTimeMillis()
+            movementDao.getAll().forEach { m ->
+                tombstoneDao.upsert(
+                    SyncTombstoneEntity(movementNaturalKey(m), TombstoneType.MOVEMENT, now)
+                )
+            }
             movementDao.deleteAll()
             cashClosureDao.deleteAll()
             cashRegisterSessionDao.deleteAll()
@@ -1032,6 +1384,7 @@ class MarketRepository(
             productDao.deleteAll()
             categoryDao.deleteAll()
             unitDao.deleteAll()
+            tombstoneDao.deleteAll()
             categoryDao.insertAll(MarketCatalog.categories.map { CategoryEntity(name = it) })
             unitDao.insertAll(MarketCatalog.units.map { UnitEntity(name = it) })
         }
@@ -1041,6 +1394,31 @@ class MarketRepository(
     companion object {
         fun todayDateKey(timeMillis: Long = System.currentTimeMillis()): String {
             return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(timeMillis))
+        }
+
+        fun productSyncKey(product: ProductEntity): String {
+            return product.syncKey.ifBlank { productNameTombstoneKey(product.name) }
+        }
+
+        fun productNameTombstoneKey(name: String): String {
+            return "pname_${name.trim().lowercase(Locale.US)}"
+        }
+
+        fun categoryTombstoneKey(name: String): String {
+            return "cat_${name.trim().lowercase(Locale.US)}"
+        }
+
+        fun unitTombstoneKey(name: String): String {
+            return "unit_${name.trim().lowercase(Locale.US)}"
+        }
+
+        fun userTombstoneKey(username: String): String {
+            return "user_${username.trim().lowercase(Locale.US)}"
+        }
+
+        fun movementNaturalKey(m: MovementEntity): String {
+            val qtyStr = String.format(Locale.US, "%.4f", m.quantity)
+            return "${m.timestamp}|${m.productName.trim().lowercase(Locale.US)}|${m.type.name}|$qtyStr|${m.performedBy.trim().lowercase(Locale.US)}"
         }
 
         private fun formatQty(value: Double): String {

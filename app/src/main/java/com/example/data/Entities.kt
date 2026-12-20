@@ -24,6 +24,27 @@ enum class UserRole(val label: String) {
     CASHIER("Dependiente")
 }
 
+enum class PaymentMethod(val label: String, val shortLabel: String) {
+    CASH("Efectivo", "Efectivo"),
+    TRANSFER("Transferencia", "Transf."),
+    MIXED("Mixto", "Mixto")
+}
+
+object TombstoneType {
+    const val PRODUCT = "PRODUCT"
+    const val CATEGORY = "CATEGORY"
+    const val UNIT = "UNIT"
+    const val USER = "USER"
+    const val MOVEMENT = "MOVEMENT"
+}
+
+@Entity(tableName = "sync_tombstones")
+data class SyncTombstoneEntity(
+    @PrimaryKey val syncKey: String,
+    val entityType: String,
+    val deletedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(
     tableName = "categories",
     indices = [Index(value = ["name"], unique = true)]
@@ -54,7 +75,10 @@ data class ProductEntity(
     val minStock: Double,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val imageFileName: String = "",
+    val imageUpdatedAt: Long = 0L,
+    val syncKey: String = ""
 ) {
     val unitProfit: Double get() = salePrice - costPrice
     val marginPercent: Double get() = if (salePrice > 0) ((salePrice - costPrice) / salePrice) * 100.0 else 0.0
@@ -95,7 +119,12 @@ data class MovementEntity(
     val reason: String = "",
     val dateKey: String,
     val timestamp: Long = System.currentTimeMillis(),
-    val performedBy: String = ""
+    val performedBy: String = "",
+    val paymentMethod: PaymentMethod = PaymentMethod.CASH,
+    val cashAmount: Double = 0.0,
+    val transferAmount: Double = 0.0,
+    val tenderedAmount: Double? = null,
+    val changeAmount: Double = 0.0
 )
 
 @Entity(
@@ -109,7 +138,8 @@ data class UserEntity(
     val role: UserRole,
     val passwordHash: String,
     val isActive: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
