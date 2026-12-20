@@ -729,6 +729,7 @@ private fun MercaditoApp(
                                         onStartWifiScan = viewModel::startWifiScan,
                                         onStopWifiScan = viewModel::stopWifiScan,
                                         onRequestPair = viewModel::requestPairWithPeer,
+                                        onConnectByIp = viewModel::connectWifiByIp,
                                         onUnpairPeer = viewModel::unpairPeer,
                                         onSyncNow = viewModel::syncNow,
                                         onSaveBackup = viewModel::prepareBackupForSave,

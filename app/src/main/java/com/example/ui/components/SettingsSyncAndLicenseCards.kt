@@ -25,6 +25,8 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -32,18 +34,24 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BusinessSettings
@@ -224,12 +232,67 @@ fun LocalWifiSyncCard(
     onStartScan: () -> Unit,
     onStopScan: () -> Unit,
     onRequestPair: (DiscoveredPeer) -> Unit,
+    onConnectByIp: (String) -> Unit,
     onUnpair: (String) -> Unit,
     onSyncNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ext = MercaditoTokens.colors
     val connectedCount = syncState.connectedCount
+    var showIpDialog by remember { mutableStateOf(false) }
+
+    if (showIpDialog) {
+        var ipInput by remember {
+            val prefix = syncState.localIp.substringBeforeLast('.', missingDelimiterValue = "")
+            mutableStateOf(if (prefix.isNotBlank()) "$prefix." else "")
+        }
+        AlertDialog(
+            onDismissRequest = { showIpDialog = false },
+            title = { Text("Conectar por IP") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = buildString {
+                            append("Útil si el hotspot o router bloquea el escáner automático. Escribe la dirección IP que muestra el otro dispositivo en Ajustes")
+                            if (syncState.localIp.isNotBlank()) {
+                                append(" (la de este equipo es ${syncState.localIp})")
+                            }
+                            append(".")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText
+                    )
+                    OutlinedTextField(
+                        value = ipInput,
+                        onValueChange = { ipInput = it },
+                        label = { Text("IP del otro dispositivo") },
+                        placeholder = { Text("192.168.43.12") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wifi_manual_ip_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onConnectByIp(ipInput)
+                        showIpDialog = false
+                    },
+                    modifier = Modifier.testTag("wifi_manual_ip_confirm")
+                ) {
+                    Text("Conectar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showIpDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 
     MarketCard(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -403,12 +466,24 @@ fun LocalWifiSyncCard(
                         )
                     }
 
+                    TextButton(
+                        onClick = { showIpDialog = true },
+                        modifier = Modifier
+                            .align(Alignment.Start)
+                            .testTag("wifi_connect_by_ip_button")
+                    ) {
+                        Text(
+                            text = "¿Usas hotspot y no aparece? Conectar por IP",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
                     // Smart scanner results
                     if (syncState.isScanning || syncState.discoveredPeers.isNotEmpty()) {
                         HorizontalDivider(color = ext.cardBorder)
                         Text(
                             text = if (syncState.isScanning) {
-                                "Buscando apps Mercadito en el WiFi..."
+                                "Escaneando red WiFi / hotspot..."
                             } else {
                                 "Dispositivos detectados"
                             },
@@ -417,7 +492,7 @@ fun LocalWifiSyncCard(
                         )
                         if (syncState.discoveredPeers.isEmpty()) {
                             Text(
-                                text = "Asegúrate de que el otro dispositivo esté en el mismo WiFi y tenga activada la sincronización WiFi local.",
+                                text = "Buscando en toda la red local (NSD, UDP y barrido TCP directo). Asegúrate de que el otro dispositivo tenga abierta la app con Sincronización WiFi local activada.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ext.mutedText
                             )

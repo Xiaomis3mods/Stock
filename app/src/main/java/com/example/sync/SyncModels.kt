@@ -64,6 +64,7 @@ object SyncProtocol {
     const val MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 
     const val TYPE_BEACON = "BEACON"
+    const val TYPE_DISCOVER = "DISCOVER"
     const val TYPE_PAIR_REQUEST = "PAIR_REQUEST"
     const val TYPE_PAIR_ACCEPT = "PAIR_ACCEPT"
     const val TYPE_PAIR_REJECT = "PAIR_REJECT"

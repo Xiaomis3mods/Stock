@@ -8,7 +8,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -129,13 +134,19 @@ class LocalWifiSyncManager(
         if (!_state.value.isRunning) {
             startInternal()
         }
+        val localIps = collectLocalLanIpv4Addresses()
+        val displayIp = localIps.firstOrNull().orEmpty()
         discoveredMap.clear()
         refreshDiscoveredList()
         _state.update {
             it.copy(
                 isScanning = true,
-                localIp = findLocalIpv4Address(),
-                lastError = null
+                localIp = displayIp,
+                lastError = if (localIps.isEmpty()) {
+                    "No se detectó una red WiFi o hotspot activo en este dispositivo."
+                } else {
+                    null
+                }
             )
         }
         acquireMulticastLock()
@@ -143,12 +154,73 @@ class LocalWifiSyncManager(
 
         scanTimeoutJob?.cancel()
         scanTimeoutJob = scope.launch {
-            repeat(6) {
-                sendUdpBeacon()
-                delay(2_200L)
-                pruneStalePeers()
+            // 1. Immediate UDP broadcast burst + active TCP subnet sweep (bypasses hotspot multicast/broadcast isolation)
+            val udpJob = launch {
+                repeat(5) {
+                    if (!isActive) return@launch
+                    sendUdpBeacon()
+                    delay(2_000L)
+                }
             }
+            val tcpSweepJob = launch {
+                performTcpSubnetSweep(localIps)
+            }
+            // Wait for TCP sweep + brief extra window for late NSD/UDP replies
+            tcpSweepJob.join()
+            if (isActive && discoveredMap.isEmpty()) {
+                // One second sweep pass in case the peer just opened the app or woke from WiFi power-save
+                delay(1_000L)
+                performTcpSubnetSweep(collectLocalLanIpv4Addresses())
+            }
+            udpJob.join()
+            pruneStalePeers()
             stopSmartScan()
+        }
+    }
+
+    /**
+     * Connects directly to a peer by IPv4 address (useful if a mobile hotspot blocks peer discovery).
+     */
+    fun connectByIp(rawIp: String) {
+        val cleanIp = rawIp.trim()
+        val ipRegex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+        val match = ipRegex.matchEntire(cleanIp)
+        if (match == null || match.groupValues.drop(1).any { it.toIntOrNull()?.let { n -> n in 0..255 } != true }) {
+            onEventMessage("Escribe una dirección IP válida (ej. 192.168.43.12).", true)
+            return
+        }
+        if (!_state.value.enabled) {
+            onEventMessage("Activa primero la sincronización WiFi local.", true)
+            return
+        }
+        if (!_state.value.isRunning) {
+            startInternal()
+        }
+        scope.launch {
+            _state.update { it.copy(lastError = null) }
+            val probe = probeTcpHost(cleanIp, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 2_500)
+            if (probe != null) {
+                val peer = DiscoveredPeer(
+                    deviceId = probe.deviceId,
+                    businessName = probe.businessName,
+                    deviceLabel = probe.deviceLabel,
+                    host = probe.host,
+                    port = probe.port,
+                    lastSeenAt = probe.lastSeenAt,
+                    isPaired = _state.value.pairedPeers.any { it.deviceId == probe.deviceId }
+                )
+                if (peer.isPaired) {
+                    onEventMessage("Ese dispositivo ya está vinculado. Reconectando...", false)
+                    val paired = _state.value.pairedPeers.firstOrNull { it.deviceId == peer.deviceId }
+                    if (paired != null) pushSnapshotToPeer(paired, wantReply = true)
+                } else {
+                    requestPair(peer)
+                }
+            } else {
+                val msg = "No se encontró Mercadito en $cleanIp. Verifica que la sincronización WiFi local esté activa en ambos dispositivos."
+                _state.update { it.copy(lastError = msg) }
+                onEventMessage(msg, true)
+            }
         }
     }
 
@@ -376,9 +448,12 @@ class LocalWifiSyncManager(
         reconnectJob = scope.launch {
             delay(1_500L)
             while (isActive) {
+                val currentIp = findLocalIpv4Address()
+                if (currentIp != _state.value.localIp) {
+                    _state.update { it.copy(localIp = currentIp) }
+                }
                 val peers = _state.value.pairedPeers
                 if (peers.isNotEmpty()) {
-                    _state.update { it.copy(localIp = findLocalIpv4Address()) }
                     peers.forEach { peer ->
                         val wasConnected = connectedMap.containsKey(peer.deviceId)
                         val alive = pingPeer(peer)
@@ -484,6 +559,27 @@ class LocalWifiSyncManager(
         }
 
         return when (type) {
+            SyncProtocol.TYPE_DISCOVER -> {
+                val bName = msg.optString("businessName", "").trim()
+                val dLabel = msg.optString("deviceLabel", "Dispositivo").trim()
+                val port = msg.optInt("port", SyncProtocol.DEFAULT_TCP_PORT)
+                if (bName.isNotBlank() && remoteIp.isNotBlank()) {
+                    handleDiscoveredPeer(
+                        deviceId = senderId,
+                        businessName = bName,
+                        deviceLabel = dLabel,
+                        host = remoteIp,
+                        port = port
+                    )
+                }
+                JSONObject()
+                    .put("type", SyncProtocol.TYPE_BEACON)
+                    .put("deviceId", prefs.deviceId)
+                    .put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+                    .put("deviceLabel", prefs.deviceLabel)
+                    .put("port", listenPort)
+            }
+
             SyncProtocol.TYPE_PAIR_REQUEST -> {
                 val bName = msg.optString("businessName", "Mercadito").trim().ifBlank { "Mercadito" }
                 val dLabel = msg.optString("deviceLabel", "Dispositivo").trim().ifBlank { "Dispositivo" }
@@ -799,27 +895,116 @@ class LocalWifiSyncManager(
         return results.toList()
     }
 
-    private fun findLocalIpv4Address(): String {
-        return runCatching {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching ""
-            val candidates = mutableListOf<String>()
-            for (nif in Collections.list(interfaces)) {
-                if (nif.isLoopback || !nif.isUp) continue
-                val addrs = Collections.list(nif.inetAddresses)
-                for (addr in addrs) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                        val ip = addr.hostAddress.orEmpty()
-                        if (nif.name.contains("wlan", ignoreCase = true) ||
-                            nif.name.contains("ap", ignoreCase = true)
-                        ) {
-                            return ip
-                        }
-                        candidates.add(ip)
+    private suspend fun performTcpSubnetSweep(localIps: List<String>) {
+        if (listenPort <= 0) return
+        val selfSet = localIps.toSet()
+        val prefixes = localIps
+            .mapNotNull { ip ->
+                val lastDot = ip.lastIndexOf('.')
+                if (lastDot > 0) ip.substring(0, lastDot + 1) else null
+            }
+            .distinct()
+            .toMutableList()
+
+        if (prefixes.isEmpty()) {
+            // Fallback common mobile hotspot subnets in case Android hides the interface name
+            prefixes.addAll(listOf("192.168.43.", "192.168.137.", "172.20.10.", "192.168.1.", "192.168.0."))
+        }
+
+        val candidates = buildList {
+            // Probe previously paired IPs first
+            _state.value.pairedPeers.forEach { p ->
+                if (p.lastHost.isNotBlank() && p.lastHost !in selfSet) {
+                    add(p.lastHost to p.lastPort)
+                }
+            }
+            prefixes.forEach { prefix ->
+                // Gateway (.1) first (very often the phone hosting the hotspot!)
+                for (hostNum in 1..254) {
+                    val ip = "$prefix$hostNum"
+                    if (ip !in selfSet) {
+                        add(ip to SyncProtocol.DEFAULT_TCP_PORT)
                     }
                 }
             }
-            candidates.firstOrNull().orEmpty()
-        }.getOrDefault("")
+        }.distinct()
+
+        val semaphore = Semaphore(40)
+        coroutineScope {
+            candidates.map { (host, port) ->
+                async {
+                    if (!isActive) return@async
+                    semaphore.withPermit {
+                        if (!isActive) return@withPermit
+                        probeTcpHost(host, port, connectTimeoutMs = 350)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    private fun probeTcpHost(host: String, port: Int, connectTimeoutMs: Int): DiscoveredPeer? {
+        if (host.isBlank() || port <= 0) return null
+        val discoverMsg = JSONObject().apply {
+            put("type", SyncProtocol.TYPE_DISCOVER)
+            put("deviceId", prefs.deviceId)
+            put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+            put("deviceLabel", prefs.deviceLabel)
+            put("port", listenPort)
+        }
+        val resp = sendTcpRequest(
+            host = host,
+            port = port,
+            payload = discoverMsg,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = 1_500
+        ) ?: return null
+        if (resp.optString("type") != SyncProtocol.TYPE_BEACON) return null
+        val remoteId = resp.optString("deviceId").trim()
+        if (remoteId.isBlank() || remoteId == prefs.deviceId) return null
+        val bName = resp.optString("businessName", "Mercadito").trim().ifBlank { "Mercadito" }
+        val dLabel = resp.optString("deviceLabel", "Dispositivo").trim().ifBlank { "Dispositivo" }
+        val remotePort = resp.optInt("port", port)
+        handleDiscoveredPeer(
+            deviceId = remoteId,
+            businessName = bName,
+            deviceLabel = dLabel,
+            host = host,
+            port = remotePort
+        )
+        return discoveredMap[remoteId]
+    }
+
+    private fun collectLocalLanIpv4Addresses(): List<String> {
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching emptyList()
+            val prioritized = mutableListOf<String>()
+            val others = mutableListOf<String>()
+            val blockedPrefixes = listOf("rmnet", "ccmni", "pdp", "wwan", "tun", "ppp", "dummy", "lo", "clat", "v4-rmnet")
+            val preferredKeywords = listOf("wlan", "swlan", "softap", "ap", "wifi", "rndis", "eth", "usb")
+
+            for (nif in Collections.list(interfaces)) {
+                if (nif.isLoopback || !nif.isUp) continue
+                val name = nif.name.orEmpty().lowercase()
+                if (blockedPrefixes.any { name.startsWith(it) || name.contains("rmnet") }) continue
+                for (addr in Collections.list(nif.inetAddresses)) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress.orEmpty()
+                        if (ip.isBlank()) continue
+                        if (preferredKeywords.any { name.contains(it) }) {
+                            prioritized.add(ip)
+                        } else {
+                            others.add(ip)
+                        }
+                    }
+                }
+            }
+            (prioritized + others).distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    private fun findLocalIpv4Address(): String {
+        return collectLocalLanIpv4Addresses().firstOrNull().orEmpty()
     }
 
     private fun registerNsdService() {

@@ -75,6 +75,7 @@ fun SettingsScreen(
     onStartWifiScan: () -> Unit,
     onStopWifiScan: () -> Unit,
     onRequestPair: (DiscoveredPeer) -> Unit,
+    onConnectByIp: (String) -> Unit,
     onUnpairPeer: (String) -> Unit,
     onSyncNow: () -> Unit,
     onSaveBackup: () -> Unit,
@@ -193,6 +194,7 @@ fun SettingsScreen(
                                 onStartScan = onStartWifiScan,
                                 onStopScan = onStopWifiScan,
                                 onRequestPair = onRequestPair,
+                                onConnectByIp = onConnectByIp,
                                 onUnpair = onUnpairPeer,
                                 onSyncNow = onSyncNow
                             )
@@ -226,6 +228,7 @@ fun SettingsScreen(
                         onStartScan = onStartWifiScan,
                         onStopScan = onStopWifiScan,
                         onRequestPair = onRequestPair,
+                        onConnectByIp = onConnectByIp,
                         onUnpair = onUnpairPeer,
                         onSyncNow = onSyncNow
                     )

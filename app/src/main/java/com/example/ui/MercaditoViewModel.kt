@@ -498,6 +498,11 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         syncManager.requestPair(peer)
     }
 
+    fun connectWifiByIp(ip: String) {
+        if (!requireAdmin()) return
+        syncManager.connectByIp(ip)
+    }
+
     fun respondToPairRequest(accept: Boolean) {
         syncManager.respondToPairRequest(accept)
     }
