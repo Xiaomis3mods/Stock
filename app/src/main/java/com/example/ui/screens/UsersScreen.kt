@@ -25,6 +25,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Visibility
@@ -57,11 +59,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.CashRegisterSessionEntity
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.ui.MercaditoUiState
 import com.example.ui.components.MarketCard
 import com.example.ui.theme.MercaditoTokens
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun UsersScreen(
@@ -79,6 +85,7 @@ fun UsersScreen(
 
     val admins = remember(state.users) { state.users.filter { it.role == UserRole.ADMIN } }
     val cashiers = remember(state.users) { state.users.filter { it.role == UserRole.CASHIER } }
+    val dtFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.US) }
 
     if (showCreateDialog) {
         var displayName by remember { mutableStateOf("") }
@@ -360,6 +367,52 @@ fun UsersScreen(
             }
         }
 
+        // Current cash register status card (visible to Admin)
+        item {
+            val active = state.activeCashSession
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (active != null) ext.positiveContainer else ext.mermaContainer,
+                border = BorderStroke(
+                    1.dp,
+                    if (active != null) ext.positive.copy(alpha = 0.3f) else ext.merma.copy(alpha = 0.3f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = if (active != null) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = if (active != null) ext.positive else ext.merma,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (active != null) "Caja ABIERTA actualmente" else "Caja CERRADA actualmente",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (active != null) ext.onPositiveContainer else ext.onMermaContainer
+                        )
+                        Text(
+                            text = if (active != null) {
+                                "Abierta por ${active.openedByName} (${active.openedByRole.label}) · ${dtFmt.format(Date(active.openedAt))}"
+                            } else {
+                                "Nadie puede cobrar ventas hasta que se pulse \"Abrir Caja\"."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = (if (active != null) ext.onPositiveContainer else ext.onMermaContainer).copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+        }
+
         // Add cashier button
         item {
             Button(
@@ -385,8 +438,13 @@ fun UsersScreen(
             )
         }
         items(admins, key = { "admin_${it.id}" }) { user ->
+            val userSession = state.cashRegisterSessions.firstOrNull {
+                it.openedByUserId == user.id || it.closedByUserId == user.id
+            }
             UserProfileCard(
                 user = user,
+                latestSession = userSession,
+                dateTimeFormatter = dtFmt,
                 canDelete = false,
                 onEdit = { editingUser = user },
                 onDelete = {}
@@ -428,8 +486,13 @@ fun UsersScreen(
             }
         } else {
             items(cashiers, key = { "cashier_${it.id}" }) { user ->
+                val userSession = state.cashRegisterSessions.firstOrNull {
+                    it.openedByUserId == user.id || it.closedByUserId == user.id
+                }
                 UserProfileCard(
                     user = user,
+                    latestSession = userSession,
+                    dateTimeFormatter = dtFmt,
                     canDelete = true,
                     onEdit = { editingUser = user },
                     onDelete = { userToDelete = user }
@@ -444,6 +507,8 @@ fun UsersScreen(
 @Composable
 private fun UserProfileCard(
     user: UserEntity,
+    latestSession: CashRegisterSessionEntity?,
+    dateTimeFormatter: SimpleDateFormat,
     canDelete: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -509,6 +574,21 @@ private fun UserProfileCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.mutedText
                     )
+                    latestSession?.let { sess ->
+                        val statusText = if (sess.isOpen && sess.openedByUserId == user.id) {
+                            "Caja abierta desde ${dateTimeFormatter.format(Date(sess.openedAt))}"
+                        } else if (sess.closedAt != null && sess.closedByUserId == user.id) {
+                            "Últ. cierre: ${dateTimeFormatter.format(Date(sess.closedAt))}"
+                        } else {
+                            "Últ. apertura: ${dateTimeFormatter.format(Date(sess.openedAt))}"
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (sess.isOpen && sess.openedByUserId == user.id) ext.positive else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
             Row {

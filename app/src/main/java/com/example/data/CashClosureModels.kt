@@ -31,6 +31,7 @@ data class CashClosurePreview(
     val totalShrinkage: Double,
     val netProfit: Double,
     val fullDayTotalSales: Double,
+    val openingCash: Double = 0.0,
     val productBreakdown: List<ClosureProductLine>,
     val categoryBreakdown: List<ClosureCategoryLine>
 )

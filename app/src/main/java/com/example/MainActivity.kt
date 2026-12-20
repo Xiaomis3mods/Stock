@@ -574,6 +574,9 @@ private fun MercaditoApp(
                                 onClearCart = viewModel::clearCart,
                                 onCheckout = { viewModel.checkoutCart() },
                                 onAddNewProduct = { if (isAdmin) openAddProduct() },
+                                onOpenCashRegister = { openingCash, note ->
+                                    viewModel.openCashRegister(openingCash, note)
+                                },
                                 onOpenCashClosure = { closurePreview = viewModel.buildCurrentClosurePreview() },
                                 onLogout = viewModel::logout
                             )
@@ -682,6 +685,9 @@ private fun MercaditoApp(
                                         onAddCategory = viewModel::addCategory,
                                         onRenameCategory = viewModel::renameCategory,
                                         onDeleteCategory = viewModel::deleteCategory,
+                                        onAddUnit = viewModel::addUnit,
+                                        onRenameUnit = viewModel::renameUnit,
+                                        onDeleteUnit = viewModel::deleteUnit,
                                         onExportInventoryPdf = { pendingPdfExport = PendingPdfKind.INVENTORY }
                                     )
                                 }
@@ -761,6 +767,7 @@ private fun MercaditoApp(
         ProductEditorSheet(
             editingProduct = editingProduct,
             categories = state.categoryNames,
+            units = state.unitNames,
             currencySymbol = state.settings.currencySymbol,
             onDismiss = { showProductSheet = false },
             onSave = { name, category, unit, cost, sale, stock, minStock, notes ->

@@ -55,6 +55,33 @@ interface CategoryDao {
 }
 
 @Dao
+interface UnitDao {
+    @Query("SELECT * FROM units ORDER BY id ASC")
+    fun observeAll(): Flow<List<UnitEntity>>
+
+    @Query("SELECT * FROM units ORDER BY id ASC")
+    suspend fun getAll(): List<UnitEntity>
+
+    @Query("SELECT * FROM units WHERE LOWER(name) = LOWER(:name) LIMIT 1")
+    suspend fun getByName(name: String): UnitEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(unit: UnitEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(units: List<UnitEntity>)
+
+    @Update
+    suspend fun update(unit: UnitEntity)
+
+    @Delete
+    suspend fun delete(unit: UnitEntity)
+
+    @Query("DELETE FROM units")
+    suspend fun deleteAll()
+}
+
+@Dao
 interface ProductDao {
     @Query("SELECT * FROM products ORDER BY name COLLATE NOCASE ASC")
     fun observeAll(): Flow<List<ProductEntity>>
@@ -76,6 +103,9 @@ interface ProductDao {
 
     @Query("UPDATE products SET category = :newName WHERE category = :oldName")
     suspend fun renameCategory(oldName: String, newName: String)
+
+    @Query("UPDATE products SET unit = :newName WHERE unit = :oldName")
+    suspend fun renameUnit(oldName: String, newName: String)
 
     @Delete
     suspend fun delete(product: ProductEntity)
@@ -109,6 +139,9 @@ interface MovementDao {
 
     @Query("UPDATE movements SET category = :newName WHERE category = :oldName")
     suspend fun renameCategory(oldName: String, newName: String)
+
+    @Query("UPDATE movements SET unit = :newName WHERE unit = :oldName")
+    suspend fun renameUnit(oldName: String, newName: String)
 
     @Delete
     suspend fun delete(movement: MovementEntity)
@@ -171,24 +204,52 @@ interface CashClosureDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface CashRegisterSessionDao {
+    @Query("SELECT * FROM cash_register_sessions ORDER BY openedAt DESC")
+    fun observeAll(): Flow<List<CashRegisterSessionEntity>>
+
+    @Query("SELECT * FROM cash_register_sessions ORDER BY openedAt ASC")
+    suspend fun getAll(): List<CashRegisterSessionEntity>
+
+    @Query("SELECT * FROM cash_register_sessions WHERE isOpen = 1 ORDER BY openedAt DESC LIMIT 1")
+    suspend fun getActiveSession(): CashRegisterSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(session: CashRegisterSessionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(sessions: List<CashRegisterSessionEntity>)
+
+    @Update
+    suspend fun update(session: CashRegisterSessionEntity)
+
+    @Query("DELETE FROM cash_register_sessions")
+    suspend fun deleteAll()
+}
+
 @androidx.room.Database(
     entities = [
         CategoryEntity::class,
+        UnitEntity::class,
         ProductEntity::class,
         MovementEntity::class,
         UserEntity::class,
-        CashClosureEntity::class
+        CashClosureEntity::class,
+        CashRegisterSessionEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @androidx.room.TypeConverters(MarketConverters::class)
 abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
+    abstract fun unitDao(): UnitDao
     abstract fun productDao(): ProductDao
     abstract fun movementDao(): MovementDao
     abstract fun userDao(): UserDao
     abstract fun cashClosureDao(): CashClosureDao
+    abstract fun cashRegisterSessionDao(): CashRegisterSessionDao
 
     companion object {
         @Volatile
@@ -199,6 +260,15 @@ abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
                 db.execSQL(
                     "INSERT OR IGNORE INTO categories (name) VALUES (?)",
                     arrayOf(catName)
+                )
+            }
+        }
+
+        private fun seedUnits(db: SupportSQLiteDatabase) {
+            MarketCatalog.units.forEach { unitName ->
+                db.execSQL(
+                    "INSERT OR IGNORE INTO units (name) VALUES (?)",
+                    arrayOf(unitName)
                 )
             }
         }
@@ -275,10 +345,63 @@ abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `units` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_units_name` ON `units` (`name`)"
+                )
+                seedUnits(db)
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cash_register_sessions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `dateKey` TEXT NOT NULL,
+                        `openedAt` INTEGER NOT NULL,
+                        `openedByUserId` INTEGER,
+                        `openedByName` TEXT NOT NULL,
+                        `openedByRole` TEXT NOT NULL,
+                        `openingCash` REAL NOT NULL,
+                        `openingNote` TEXT NOT NULL,
+                        `isOpen` INTEGER NOT NULL,
+                        `closedAt` INTEGER,
+                        `closedByUserId` INTEGER,
+                        `closedByName` TEXT NOT NULL,
+                        `closedByRole` TEXT,
+                        `closureId` INTEGER,
+                        `totalSales` REAL NOT NULL,
+                        `expectedCash` REAL NOT NULL,
+                        `countedCash` REAL,
+                        `difference` REAL NOT NULL,
+                        `closingNote` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cash_register_sessions_dateKey` ON `cash_register_sessions` (`dateKey`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cash_register_sessions_openedAt` ON `cash_register_sessions` (`openedAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cash_register_sessions_isOpen` ON `cash_register_sessions` (`isOpen`)"
+                )
+            }
+        }
+
         private val INITIAL_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
                 seedCategories(db)
+                seedUnits(db)
             }
         }
 
@@ -289,7 +412,7 @@ abstract class MercaditoDatabase : androidx.room.RoomDatabase() {
                     MercaditoDatabase::class.java,
                     "mercadito_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(INITIAL_CALLBACK)
                     .build()
                     .also { INSTANCE = it }

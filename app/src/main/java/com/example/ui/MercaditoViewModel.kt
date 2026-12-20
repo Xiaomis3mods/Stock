@@ -9,6 +9,7 @@ import com.example.data.BusinessSettings
 import com.example.data.CashClosureCodec
 import com.example.data.CashClosureEntity
 import com.example.data.CashClosurePreview
+import com.example.data.CashRegisterSessionEntity
 import com.example.data.CategoryEntity
 import com.example.data.ClosureCategoryLine
 import com.example.data.ClosureProductLine
@@ -21,6 +22,7 @@ import com.example.data.OperationResult
 import com.example.data.ProductEntity
 import com.example.data.SettingsRepository
 import com.example.data.ThemeMode
+import com.example.data.UnitEntity
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.pdf.PdfReportGenerator
@@ -97,6 +99,7 @@ data class BusinessOverview(
 data class MercaditoUiState(
     val settings: BusinessSettings = BusinessSettings(),
     val categories: List<CategoryEntity> = emptyList(),
+    val units: List<UnitEntity> = emptyList(),
     val products: List<ProductEntity> = emptyList(),
     val lowStockProducts: List<ProductEntity> = emptyList(),
     val todayKey: String = MarketRepository.todayDateKey(),
@@ -118,12 +121,18 @@ data class MercaditoUiState(
     val usersLoaded: Boolean = false,
     val currentUser: UserEntity? = null,
     val cashClosures: List<CashClosureEntity> = emptyList(),
-    val selectedDayClosures: List<CashClosureEntity> = emptyList()
+    val selectedDayClosures: List<CashClosureEntity> = emptyList(),
+    val cashRegisterSessions: List<CashRegisterSessionEntity> = emptyList(),
+    val selectedDaySessions: List<CashRegisterSessionEntity> = emptyList(),
+    val activeCashSession: CashRegisterSessionEntity? = null
 ) {
     val isAdmin: Boolean get() = currentUser?.role == UserRole.ADMIN
+    val isCashRegisterOpen: Boolean get() = activeCashSession != null
     val hasAdminUser: Boolean get() = users.any { it.role == UserRole.ADMIN && it.isActive }
     val categoryNames: List<String>
         get() = if (categories.isNotEmpty()) categories.map { it.name } else MarketCatalog.categories
+    val unitNames: List<String>
+        get() = if (units.isNotEmpty()) units.map { it.name } else MarketCatalog.units
 
     val filteredProducts: List<ProductEntity>
         get() = products.filter { product ->
@@ -196,10 +205,14 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     private val _usersLoaded = MutableStateFlow(false)
     private val _usersSnapshot = MutableStateFlow<List<UserEntity>>(emptyList())
     private val _closuresSnapshot = MutableStateFlow<List<CashClosureEntity>>(emptyList())
+    private val _unitsSnapshot = MutableStateFlow<List<UnitEntity>>(emptyList())
+    private val _sessionsSnapshot = MutableStateFlow<List<CashRegisterSessionEntity>>(emptyList())
+    private val _allMovementsSnapshot = MutableStateFlow<List<MovementEntity>>(emptyList())
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repository.ensureDefaultCategoriesIfEmpty()
+            repository.ensureDefaultUnitsIfEmpty()
         }
         viewModelScope.launch {
             repository.users.collect { list ->
@@ -218,15 +231,31 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                 _closuresSnapshot.value = list
             }
         }
+        viewModelScope.launch {
+            repository.units.collect { list ->
+                _unitsSnapshot.value = list
+            }
+        }
+        viewModelScope.launch {
+            repository.cashRegisterSessions.collect { list ->
+                _sessionsSnapshot.value = list
+            }
+        }
+        viewModelScope.launch {
+            repository.allMovements.collect { list ->
+                _allMovementsSnapshot.value = list
+            }
+        }
     }
 
     private val authBundle = combine(
         _usersSnapshot,
         _usersLoaded,
         _currentUser,
-        _closuresSnapshot
-    ) { users, loaded, currentUser, closures ->
-        AuthBundle(users, loaded, currentUser, closures)
+        _closuresSnapshot,
+        _sessionsSnapshot
+    ) { users, loaded, currentUser, closures, sessions ->
+        AuthBundle(users, loaded, currentUser, closures, sessions)
     }
 
     private val filterFlow = combine(
@@ -252,8 +281,9 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<MercaditoUiState> = combine(
         dataFlow,
         filterFlow,
-        authBundle
-    ) { data, filters, auth ->
+        authBundle,
+        _unitsSnapshot
+    ) { data, filters, auth, units ->
         val todayKey = MarketRepository.todayDateKey()
         val lowStockProducts = data.products.filter { it.isLowStock }.sortedBy { it.stock }
 
@@ -288,6 +318,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         MercaditoUiState(
             settings = data.settings,
             categories = data.categories,
+            units = units,
             products = data.products,
             lowStockProducts = lowStockProducts,
             todayKey = todayKey,
@@ -321,7 +352,13 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             usersLoaded = auth.loaded,
             currentUser = auth.currentUser,
             cashClosures = auth.closures,
-            selectedDayClosures = auth.closures.filter { it.dateKey == data.selectedDate }
+            selectedDayClosures = auth.closures.filter { it.dateKey == data.selectedDate },
+            cashRegisterSessions = auth.sessions,
+            selectedDaySessions = auth.sessions.filter { session ->
+                session.dateKey == data.selectedDate ||
+                    (session.closedAt != null && MarketRepository.todayDateKey(session.closedAt) == data.selectedDate)
+            },
+            activeCashSession = auth.sessions.firstOrNull { it.isOpen }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -536,6 +573,27 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                 _selectedCategory.value = "Todas"
             }
             handleResult(repository.deleteCategory(category))
+        }
+    }
+
+    fun addUnit(name: String) {
+        if (!requireAdmin()) return
+        viewModelScope.launch {
+            handleResult(repository.addUnit(name))
+        }
+    }
+
+    fun renameUnit(unit: UnitEntity, newName: String) {
+        if (!requireAdmin()) return
+        viewModelScope.launch {
+            handleResult(repository.renameUnit(unit, newName))
+        }
+    }
+
+    fun deleteUnit(unit: UnitEntity) {
+        if (!requireAdmin()) return
+        viewModelScope.launch {
+            handleResult(repository.deleteUnit(unit))
         }
     }
 
@@ -874,17 +932,41 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             .take(5)
     }
 
+    fun openCashRegister(
+        openingCash: Double,
+        note: String,
+        onOpened: (() -> Unit)? = null
+    ) {
+        val user = uiState.value.currentUser
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                repository.openCashRegister(user, openingCash, note)
+            }
+            result.onSuccess { session ->
+                val timeText = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                    .format(java.util.Date(session.openedAt))
+                emitSnackbar("Caja abierta por ${session.openedByName} · $timeText")
+                onOpened?.invoke()
+            }.onFailure { err ->
+                emitSnackbar(err.message ?: "No se pudo abrir la caja.", isError = true)
+            }
+        }
+    }
+
     fun buildCurrentClosurePreview(): CashClosurePreview {
         val snapshot = uiState.value
         val todayKey = snapshot.todayKey
+        val activeSession = snapshot.activeCashSession
         val todayClosures = snapshot.cashClosures.filter { it.dateKey == todayKey }
         val lastClosureAt = todayClosures.maxOfOrNull { it.closedAt }
         val startOfDayMillis = FormatUtils.millisFromDateKey(todayKey)
-        val startedAt = lastClosureAt ?: startOfDayMillis
+        val startedAt = activeSession?.openedAt ?: lastClosureAt ?: startOfDayMillis
         val now = System.currentTimeMillis()
 
         val todayMovs = snapshot.todayMovements
-        val windowMovs = if (lastClosureAt != null) {
+        val windowMovs = if (activeSession != null) {
+            _allMovementsSnapshot.value.filter { it.timestamp >= activeSession.openedAt }
+        } else if (lastClosureAt != null) {
             todayMovs.filter { it.timestamp > lastClosureAt }
         } else {
             todayMovs
@@ -936,6 +1018,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             totalShrinkage = totalShrinkage,
             netProfit = netProfit,
             fullDayTotalSales = fullDayTotalSales,
+            openingCash = activeSession?.openingCash ?: 0.0,
             productBreakdown = productBreakdown,
             categoryBreakdown = categoryBreakdown
         )
@@ -973,8 +1056,9 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             note = note.trim()
         )
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) { repository.saveCashClosure(entity) }
-            emitSnackbar("Cierre de caja guardado correctamente.")
+            val saved = withContext(Dispatchers.IO) { repository.saveCashClosure(entity, user) }
+            clearCart()
+            emitSnackbar("Cierre de caja guardado. La caja quedó cerrada.")
             onSaved(saved)
         }
     }
@@ -1042,6 +1126,10 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun addProductToCart(product: ProductEntity) {
+        if (!uiState.value.isCashRegisterOpen) {
+            emitSnackbar("La caja está cerrada. Pulsa \"Abrir Caja\" para comenzar a vender.", isError = true)
+            return
+        }
         val currentMap = _cartQuantities.value.toMutableMap()
         val currentQty = currentMap[product.id] ?: 0.0
         val nextQty = currentQty + 1.0
@@ -1092,6 +1180,10 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun checkoutCart(onSuccess: (() -> Unit)? = null) {
+        if (!uiState.value.isCashRegisterOpen) {
+            emitSnackbar("La caja está cerrada. Pulsa \"Abrir Caja\" para vender.", isError = true)
+            return
+        }
         val items = _cartQuantities.value.entries.map { it.key to it.value }
         if (items.isEmpty()) {
             emitSnackbar("Agrega productos al ticket antes de cobrar.", isError = true)
@@ -1140,6 +1232,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         val users: List<UserEntity>,
         val loaded: Boolean,
         val currentUser: UserEntity?,
-        val closures: List<CashClosureEntity>
+        val closures: List<CashClosureEntity>,
+        val sessions: List<CashRegisterSessionEntity>
     )
 }

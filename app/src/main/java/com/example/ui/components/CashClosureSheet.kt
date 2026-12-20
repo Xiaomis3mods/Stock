@@ -77,7 +77,9 @@ fun CashClosureSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
 
-    var openingInput by remember { mutableStateOf("") }
+    var openingInput by remember(preview.openingCash) {
+        mutableStateOf(if (preview.openingCash > 0.0) FormatUtils.quantity(preview.openingCash) else "")
+    }
     var countedInput by remember { mutableStateOf("") }
     var noteInput by remember { mutableStateOf("") }
     var savedClosure by remember { mutableStateOf<CashClosureEntity?>(null) }
@@ -120,6 +122,19 @@ fun CashClosureSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.mutedText
                 )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ext.mermaContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "La caja quedó cerrada. Para volver a cobrar ventas pulsa el botón \"Abrir Caja\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.onMermaContainer,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),

@@ -73,6 +73,7 @@ import com.example.util.FormatUtils
 fun ProductEditorSheet(
     editingProduct: ProductEntity?,
     categories: List<String>,
+    units: List<String>,
     currencySymbol: String,
     onDismiss: () -> Unit,
     onSave: (
@@ -93,11 +94,18 @@ fun ProductEditorSheet(
         val existing = editingProduct?.category
         if (existing != null && existing !in base) base + existing else base
     }
+    val availableUnits = remember(units, editingProduct) {
+        val base = units.ifEmpty { MarketCatalog.units }
+        val existing = editingProduct?.unit
+        if (existing != null && existing !in base) base + existing else base
+    }
     var name by remember(editingProduct) { mutableStateOf(editingProduct?.name.orEmpty()) }
     var category by remember(editingProduct, availableCategories) {
         mutableStateOf(editingProduct?.category ?: availableCategories.first())
     }
-    var unit by remember(editingProduct) { mutableStateOf(editingProduct?.unit ?: MarketCatalog.units.first()) }
+    var unit by remember(editingProduct, availableUnits) {
+        mutableStateOf(editingProduct?.unit ?: availableUnits.first())
+    }
     var costInput by remember(editingProduct) {
         mutableStateOf(editingProduct?.let { FormatUtils.quantity(it.costPrice) }.orEmpty())
     }
@@ -192,7 +200,7 @@ fun ProductEditorSheet(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    MarketCatalog.units.forEach { u ->
+                    availableUnits.forEach { u ->
                         FilterChip(
                             selected = unit == u,
                             onClick = { unit = u },

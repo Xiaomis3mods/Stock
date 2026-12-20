@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Scale
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BusinessSettings
 import com.example.data.CategoryEntity
 import com.example.data.MarketCatalog
+import com.example.data.UnitEntity
 import com.example.ui.MercaditoUiState
 import com.example.ui.components.MarketCard
 import com.example.ui.theme.MercaditoTokens
@@ -69,6 +71,9 @@ fun BusinessScreen(
     onAddCategory: (String) -> Unit,
     onRenameCategory: (CategoryEntity, String) -> Unit,
     onDeleteCategory: (CategoryEntity) -> Unit,
+    onAddUnit: (String) -> Unit,
+    onRenameUnit: (UnitEntity, String) -> Unit,
+    onDeleteUnit: (UnitEntity) -> Unit,
     onExportInventoryPdf: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -86,6 +91,11 @@ fun BusinessScreen(
     var categoryToRename by remember { mutableStateOf<CategoryEntity?>(null) }
     var renameText by remember { mutableStateOf("") }
     var categoryToDelete by remember { mutableStateOf<CategoryEntity?>(null) }
+
+    var newUnitName by remember { mutableStateOf("") }
+    var unitToRename by remember { mutableStateOf<UnitEntity?>(null) }
+    var renameUnitText by remember { mutableStateOf("") }
+    var unitToDelete by remember { mutableStateOf<UnitEntity?>(null) }
 
     categoryToRename?.let { cat ->
         AlertDialog(
@@ -134,6 +144,60 @@ fun BusinessScreen(
             },
             dismissButton = {
                 TextButton(onClick = { categoryToDelete = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    unitToRename?.let { unit ->
+        AlertDialog(
+            onDismissRequest = { unitToRename = null },
+            title = { Text("Editar unidad") },
+            text = {
+                OutlinedTextField(
+                    value = renameUnitText,
+                    onValueChange = { renameUnitText = it },
+                    label = { Text("Nombre o abreviatura (ej. kg, lb, L, Oz)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_unit_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (renameUnitText.isNotBlank()) {
+                            onRenameUnit(unit, renameUnitText)
+                            unitToRename = null
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_rename_unit_button")
+                ) { Text("Guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { unitToRename = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    unitToDelete?.let { unit ->
+        AlertDialog(
+            onDismissRequest = { unitToDelete = null },
+            title = { Text("¿Eliminar unidad?") },
+            text = {
+                Text("Se quitará \"${unit.name}\" de la lista de unidades. Los productos ya registrados conservarán su etiqueta actual.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteUnit(unit)
+                        unitToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { unitToDelete = null }) { Text("Cancelar") }
             }
         )
     }
@@ -322,6 +386,125 @@ fun BusinessScreen(
                                         Icon(
                                             Icons.Rounded.DeleteOutline,
                                             contentDescription = "Eliminar ${cat.name}",
+                                            tint = ext.merma,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Units Management Card (right under Categories)
+        item {
+            MarketCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Scale,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text("Unidades de medida (${state.units.size})", style = MaterialTheme.typography.titleMedium)
+                            Text("Añade o edita kg, lb, L, Oz, caja, lata, botella...", style = MaterialTheme.typography.bodySmall, color = ext.mutedText)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newUnitName,
+                            onValueChange = { newUnitName = it },
+                            placeholder = { Text("Nueva unidad (ej. lb, Oz, lata)...") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("new_unit_input")
+                        )
+                        Surface(
+                            onClick = {
+                                if (newUnitName.isNotBlank()) {
+                                    onAddUnit(newUnitName)
+                                    newUnitName = ""
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .testTag("add_unit_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "Agregar unidad",
+                                    tint = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        state.units.forEach { unit ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, ext.cardBorder)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 12.dp, end = 2.dp)
+                                ) {
+                                    Text(
+                                        text = unit.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            renameUnitText = unit.name
+                                            unitToRename = unit
+                                        },
+                                        modifier = Modifier.testTag("edit_unit_${unit.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "Editar ${unit.name}",
+                                            tint = ext.mutedText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { unitToDelete = unit },
+                                        modifier = Modifier.testTag("delete_unit_${unit.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Eliminar ${unit.name}",
                                             tint = ext.merma,
                                             modifier = Modifier.size(16.dp)
                                         )

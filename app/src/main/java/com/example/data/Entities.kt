@@ -33,6 +33,15 @@ data class CategoryEntity(
     val name: String
 )
 
+@Entity(
+    tableName = "units",
+    indices = [Index(value = ["name"], unique = true)]
+)
+data class UnitEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String
+)
+
 @Entity(tableName = "products")
 data class ProductEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -129,6 +138,32 @@ data class CashClosureEntity(
     val note: String = ""
 )
 
+@Entity(
+    tableName = "cash_register_sessions",
+    indices = [Index("dateKey"), Index("openedAt"), Index("isOpen")]
+)
+data class CashRegisterSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dateKey: String,
+    val openedAt: Long,
+    val openedByUserId: Long?,
+    val openedByName: String,
+    val openedByRole: UserRole,
+    val openingCash: Double,
+    val openingNote: String = "",
+    val isOpen: Boolean = true,
+    val closedAt: Long? = null,
+    val closedByUserId: Long? = null,
+    val closedByName: String = "",
+    val closedByRole: UserRole? = null,
+    val closureId: Long? = null,
+    val totalSales: Double = 0.0,
+    val expectedCash: Double = 0.0,
+    val countedCash: Double? = null,
+    val difference: Double = 0.0,
+    val closingNote: String = ""
+)
+
 object MarketCatalog {
     val categories = listOf(
         "Frutas",
@@ -144,9 +179,13 @@ object MarketCatalog {
 
     val units = listOf(
         "kg",
+        "lb",
+        "L",
+        "Oz",
         "pza",
-        "lt",
         "caja",
+        "lata",
+        "botella",
         "bolsa",
         "paq",
         "manojo",

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Percent
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -105,16 +106,22 @@ fun PosScreen(
     onClearCart: () -> Unit,
     onCheckout: () -> Unit,
     onAddNewProduct: () -> Unit,
+    onOpenCashRegister: (openingCash: Double, note: String) -> Unit,
     onOpenCashClosure: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sym = state.settings.currencySymbol
     val ext = MercaditoTokens.colors
+    val isRegisterOpen = state.isCashRegisterOpen
+    val activeSession = state.activeCashSession
+    val timeFmt = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.US) }
+
     var showMobileTicketSheet by remember { mutableStateOf(false) }
     var showDiscountDialog by remember { mutableStateOf(false) }
     var showCancelSaleDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showOpenRegisterDialog by remember { mutableStateOf(false) }
 
     val cartLines = remember(state.products, cartQuantities) {
         val byId = state.products.associateBy { it.id }
@@ -244,6 +251,80 @@ fun PosScreen(
         )
     }
 
+    if (showOpenRegisterDialog) {
+        var openingInput by remember { mutableStateOf("") }
+        var noteInput by remember { mutableStateOf("") }
+        val nowFormatted = remember {
+            java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.US).format(java.util.Date())
+        }
+        AlertDialog(
+            onDismissRequest = { showOpenRegisterDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = ext.positive)
+                    Text("Abrir Caja")
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Responsable: $activeUserName\nFecha y hora: $nowFormatted",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText
+                    )
+                    Text(
+                        text = "Al abrir la caja quedará registrada la hora de inicio para el control del administrador y podrás comenzar a cobrar ventas.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    OutlinedTextField(
+                        value = openingInput,
+                        onValueChange = { openingInput = it },
+                        label = { Text("Fondo inicial en caja ($sym)") },
+                        placeholder = { Text("0.00") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_register_cash_input")
+                    )
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        label = { Text("Observación (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_register_note_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val openingCash = (FormatUtils.parseDecimalInput(openingInput) ?: 0.0).coerceAtLeast(0.0)
+                        onOpenCashRegister(openingCash, noteInput)
+                        showOpenRegisterDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.positive, contentColor = Color.White),
+                    modifier = Modifier.testTag("confirm_open_register_button")
+                ) {
+                    Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Abrir Caja", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOpenRegisterDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
     if (showMobileTicketSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -261,10 +342,15 @@ fun PosScreen(
                 note = cartNote,
                 compact = false,
                 isAdmin = isAdmin,
+                isRegisterOpen = isRegisterOpen,
                 onAdjustQty = onAdjustCartQty,
                 onRemove = onRemoveFromCart,
                 onOpenDiscount = { showDiscountDialog = true },
                 onRequestCancel = { showCancelSaleDialog = true },
+                onOpenCashRegister = {
+                    showMobileTicketSheet = false
+                    showOpenRegisterDialog = true
+                },
                 onCheckout = {
                     onCheckout()
                     showMobileTicketSheet = false
@@ -314,10 +400,12 @@ fun PosScreen(
                     note = cartNote,
                     compact = isShortHeight,
                     isAdmin = isAdmin,
+                    isRegisterOpen = isRegisterOpen,
                     onAdjustQty = onAdjustCartQty,
                     onRemove = onRemoveFromCart,
                     onOpenDiscount = { showDiscountDialog = true },
                     onRequestCancel = { showCancelSaleDialog = true },
+                    onOpenCashRegister = { showOpenRegisterDialog = true },
                     onCheckout = onCheckout,
                     modifier = Modifier
                         .width(ticketWidth)
@@ -378,14 +466,19 @@ fun PosScreen(
                         }
                     }
                     Surface(
-                        onClick = onOpenCashClosure,
+                        onClick = {
+                            if (isRegisterOpen) onOpenCashClosure() else showOpenRegisterDialog = true
+                        },
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        color = if (isRegisterOpen) MaterialTheme.colorScheme.primaryContainer else ext.positive,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isRegisterOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else ext.positive
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("pos_cash_closure_button")
+                            .testTag(if (isRegisterOpen) "pos_cash_closure_button" else "pos_open_register_button")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -393,17 +486,17 @@ fun PosScreen(
                             modifier = Modifier.padding(horizontal = 6.dp)
                         ) {
                             Icon(
-                                Icons.Rounded.AssignmentTurnedIn,
-                                contentDescription = "Cerrar caja",
-                                tint = MaterialTheme.colorScheme.primary,
+                                if (isRegisterOpen) Icons.Rounded.AssignmentTurnedIn else Icons.Rounded.LockOpen,
+                                contentDescription = if (isRegisterOpen) "Cerrar caja" else "Abrir Caja",
+                                tint = if (isRegisterOpen) MaterialTheme.colorScheme.primary else Color.White,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Cerrar caja",
+                                text = if (isRegisterOpen) "Cerrar caja" else "Abrir Caja",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (isRegisterOpen) MaterialTheme.colorScheme.primary else Color.White,
                                 maxLines = 1
                             )
                         }
@@ -460,6 +553,11 @@ fun PosScreen(
                         onSearchChange = onSearchChange,
                         onToggleSort = onToggleSort
                     )
+                    if (!isRegisterOpen) {
+                        ClosedRegisterBanner(
+                            onOpenClick = { showOpenRegisterDialog = true }
+                        )
+                    }
                     PosProductGrid(
                         products = visibleProducts,
                         hasAnyProducts = state.products.isNotEmpty(),
@@ -468,7 +566,9 @@ fun PosScreen(
                         columns = gridColumns,
                         compactTile = isShortHeight,
                         isAdmin = isAdmin,
-                        onProductTap = onProductTap,
+                        onProductTap = { prod ->
+                            if (isRegisterOpen) onProductTap(prod) else showOpenRegisterDialog = true
+                        },
                         onAddNewProduct = onAddNewProduct,
                         modifier = Modifier.weight(1f)
                     )
@@ -498,9 +598,17 @@ fun PosScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (isAdmin) "Admin: $activeUserName" else "Dependiente: $activeUserName",
+                                text = buildString {
+                                    append(if (isAdmin) "Admin: $activeUserName" else "Dependiente: $activeUserName")
+                                    if (activeSession != null) {
+                                        append(" · Abierta ")
+                                        append(timeFmt.format(java.util.Date(activeSession.openedAt)))
+                                    } else {
+                                        append(" · Caja cerrada")
+                                    }
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ext.mutedText,
+                                color = if (isRegisterOpen) ext.positive else ext.merma,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -510,13 +618,15 @@ fun PosScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Surface(
-                                onClick = onOpenCashClosure,
+                                onClick = {
+                                    if (isRegisterOpen) onOpenCashClosure() else showOpenRegisterDialog = true
+                                },
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = if (isRegisterOpen) MaterialTheme.colorScheme.primaryContainer else ext.positive,
                                 modifier = Modifier
                                     .height(48.dp)
                                     .padding(vertical = 5.dp)
-                                    .testTag("pos_cash_closure_button")
+                                    .testTag(if (isRegisterOpen) "pos_cash_closure_button" else "pos_open_register_button")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp),
@@ -524,16 +634,16 @@ fun PosScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        Icons.Rounded.AssignmentTurnedIn,
-                                        contentDescription = "Cerrar caja",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        if (isRegisterOpen) Icons.Rounded.AssignmentTurnedIn else Icons.Rounded.LockOpen,
+                                        contentDescription = if (isRegisterOpen) "Cerrar caja" else "Abrir Caja",
+                                        tint = if (isRegisterOpen) MaterialTheme.colorScheme.primary else Color.White,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Cerrar caja",
+                                        text = if (isRegisterOpen) "Cerrar caja" else "Abrir Caja",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = if (isRegisterOpen) MaterialTheme.colorScheme.primary else Color.White,
                                         maxLines = 1
                                     )
                                 }
@@ -582,12 +692,18 @@ fun PosScreen(
                 }
                 HorizontalDivider(color = ext.cardBorder)
 
-                Box(
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (!isRegisterOpen) {
+                        ClosedRegisterBanner(
+                            onOpenClick = { showOpenRegisterDialog = true }
+                        )
+                    }
                     PosProductGrid(
                         products = visibleProducts,
                         hasAnyProducts = state.products.isNotEmpty(),
@@ -596,9 +712,13 @@ fun PosScreen(
                         columns = 2,
                         compactTile = false,
                         isAdmin = isAdmin,
-                        onProductTap = onProductTap,
+                        onProductTap = { prod ->
+                            if (isRegisterOpen) onProductTap(prod) else showOpenRegisterDialog = true
+                        },
                         onAddNewProduct = onAddNewProduct,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
                     )
                 }
 
@@ -672,29 +792,93 @@ fun PosScreen(
                                 }
                             }
                         }
-                        Button(
-                            onClick = {
-                                if (cartLines.isEmpty()) showMobileTicketSheet = true
-                                else onCheckout()
-                            },
-                            enabled = cartLines.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = MaterialTheme.colorScheme.primary,
-                                disabledContainerColor = Color.White.copy(alpha = 0.25f),
-                                disabledContentColor = Color.White.copy(alpha = 0.7f)
-                            ),
-                            modifier = Modifier
-                                .height(50.dp)
-                                .testTag("pos_checkout_button")
-                        ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Cobrar", fontWeight = FontWeight.Bold, maxLines = 1)
+                        if (isRegisterOpen) {
+                            Button(
+                                onClick = {
+                                    if (cartLines.isEmpty()) showMobileTicketSheet = true
+                                    else onCheckout()
+                                },
+                                enabled = cartLines.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                    disabledContainerColor = Color.White.copy(alpha = 0.25f),
+                                    disabledContentColor = Color.White.copy(alpha = 0.7f)
+                                ),
+                                modifier = Modifier
+                                    .height(50.dp)
+                                    .testTag("pos_checkout_button")
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Cobrar", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        } else {
+                            Button(
+                                onClick = { showOpenRegisterDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ext.positive,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .height(50.dp)
+                                    .testTag("pos_checkout_open_register_button")
+                            ) {
+                                Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Abrir Caja", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClosedRegisterBanner(
+    onOpenClick: () -> Unit
+) {
+    val ext = MercaditoTokens.colors
+    Surface(
+        onClick = onOpenClick,
+        shape = RoundedCornerShape(12.dp),
+        color = ext.mermaContainer,
+        border = BorderStroke(1.dp, ext.merma.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("closed_register_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                Icons.Rounded.LockOpen,
+                contentDescription = null,
+                tint = ext.merma,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Caja cerrada",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ext.onMermaContainer,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = "Pulsa \"Abrir Caja\" para registrar el inicio y volver a vender.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.onMermaContainer.copy(alpha = 0.85f),
+                    maxLines = 2
+                )
             }
         }
     }
@@ -955,10 +1139,12 @@ private fun TicketPanelContent(
     note: String,
     compact: Boolean,
     isAdmin: Boolean,
+    isRegisterOpen: Boolean,
     onAdjustQty: (ProductEntity, Double) -> Unit,
     onRemove: (Long) -> Unit,
     onOpenDiscount: () -> Unit,
     onRequestCancel: () -> Unit,
+    onOpenCashRegister: () -> Unit,
     onCheckout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1180,18 +1366,37 @@ private fun TicketPanelContent(
                 )
             }
 
-            Button(
-                onClick = onCheckout,
-                enabled = cartLines.isNotEmpty(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("ticket_checkout_button")
-            ) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("COBRAR VENTA", fontWeight = FontWeight.Bold, maxLines = 1)
+            if (isRegisterOpen) {
+                Button(
+                    onClick = onCheckout,
+                    enabled = cartLines.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ticket_checkout_button")
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("COBRAR VENTA", fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            } else {
+                Button(
+                    onClick = onOpenCashRegister,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ext.positive,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ticket_open_register_button")
+                ) {
+                    Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("ABRIR CAJA", fontWeight = FontWeight.Bold, maxLines = 1)
+                }
             }
 
             if (cartLines.isNotEmpty()) {

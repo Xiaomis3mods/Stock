@@ -16,12 +16,14 @@ data class BackupPayload(
     val products: List<ProductEntity>,
     val movements: List<MovementEntity>,
     val users: List<UserEntity> = emptyList(),
-    val cashClosures: List<CashClosureEntity> = emptyList()
+    val cashClosures: List<CashClosureEntity> = emptyList(),
+    val units: List<UnitEntity> = emptyList(),
+    val cashRegisterSessions: List<CashRegisterSessionEntity> = emptyList()
 )
 
 object BackupManager {
     private const val FORMAT_ID = "mercadito_local_backup"
-    private const val CURRENT_SCHEMA_VERSION = 2
+    private const val CURRENT_SCHEMA_VERSION = 3
 
     fun suggestedFileName(timeMillis: Long = System.currentTimeMillis()): String {
         val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date(timeMillis))
@@ -155,6 +157,51 @@ object BackupManager {
                                 put("difference", c.difference)
                                 put("breakdownJson", c.breakdownJson)
                                 put("note", c.note)
+                            }
+                        )
+                    }
+                }
+            )
+
+            put(
+                "units",
+                JSONArray().apply {
+                    payload.units.forEach { u ->
+                        put(
+                            JSONObject().apply {
+                                put("id", u.id)
+                                put("name", u.name)
+                            }
+                        )
+                    }
+                }
+            )
+
+            put(
+                "cashRegisterSessions",
+                JSONArray().apply {
+                    payload.cashRegisterSessions.forEach { s ->
+                        put(
+                            JSONObject().apply {
+                                put("id", s.id)
+                                put("dateKey", s.dateKey)
+                                put("openedAt", s.openedAt)
+                                if (s.openedByUserId != null) put("openedByUserId", s.openedByUserId) else put("openedByUserId", JSONObject.NULL)
+                                put("openedByName", s.openedByName)
+                                put("openedByRole", s.openedByRole.name)
+                                put("openingCash", s.openingCash)
+                                put("openingNote", s.openingNote)
+                                put("isOpen", s.isOpen)
+                                if (s.closedAt != null) put("closedAt", s.closedAt) else put("closedAt", JSONObject.NULL)
+                                if (s.closedByUserId != null) put("closedByUserId", s.closedByUserId) else put("closedByUserId", JSONObject.NULL)
+                                put("closedByName", s.closedByName)
+                                if (s.closedByRole != null) put("closedByRole", s.closedByRole.name) else put("closedByRole", JSONObject.NULL)
+                                if (s.closureId != null) put("closureId", s.closureId) else put("closureId", JSONObject.NULL)
+                                put("totalSales", s.totalSales)
+                                put("expectedCash", s.expectedCash)
+                                if (s.countedCash != null) put("countedCash", s.countedCash) else put("countedCash", JSONObject.NULL)
+                                put("difference", s.difference)
+                                put("closingNote", s.closingNote)
                             }
                         )
                     }
@@ -324,6 +371,53 @@ object BackupManager {
             )
         }
 
+        val unitsJson = root.optJSONArray("units") ?: JSONArray()
+        val units = mutableListOf<UnitEntity>()
+        val seenUnitNames = mutableSetOf<String>()
+        for (i in 0 until unitsJson.length()) {
+            val obj = unitsJson.getJSONObject(i)
+            val name = obj.optString("name").trim()
+            if (name.isNotBlank() && seenUnitNames.add(name.lowercase(Locale.US))) {
+                units.add(UnitEntity(id = obj.optLong("id", 0L), name = name))
+            }
+        }
+
+        val sessionsJson = root.optJSONArray("cashRegisterSessions") ?: JSONArray()
+        val sessions = mutableListOf<CashRegisterSessionEntity>()
+        for (i in 0 until sessionsJson.length()) {
+            val obj = sessionsJson.getJSONObject(i)
+            val openedAt = obj.optLong("openedAt", System.currentTimeMillis())
+            val openedRole = runCatching {
+                UserRole.valueOf(obj.optString("openedByRole", UserRole.CASHIER.name))
+            }.getOrDefault(UserRole.CASHIER)
+            val closedRole = if (obj.isNull("closedByRole")) null else runCatching {
+                UserRole.valueOf(obj.optString("closedByRole"))
+            }.getOrNull()
+            sessions.add(
+                CashRegisterSessionEntity(
+                    id = obj.optLong("id", (i + 1).toLong()),
+                    dateKey = obj.optString("dateKey", MarketRepository.todayDateKey(openedAt)),
+                    openedAt = openedAt,
+                    openedByUserId = if (obj.isNull("openedByUserId")) null else obj.optLong("openedByUserId"),
+                    openedByName = obj.optString("openedByName", ""),
+                    openedByRole = openedRole,
+                    openingCash = obj.optDouble("openingCash", 0.0).coerceAtLeast(0.0),
+                    openingNote = obj.optString("openingNote", ""),
+                    isOpen = obj.optBoolean("isOpen", false),
+                    closedAt = if (obj.isNull("closedAt")) null else obj.optLong("closedAt"),
+                    closedByUserId = if (obj.isNull("closedByUserId")) null else obj.optLong("closedByUserId"),
+                    closedByName = obj.optString("closedByName", ""),
+                    closedByRole = closedRole,
+                    closureId = if (obj.isNull("closureId")) null else obj.optLong("closureId"),
+                    totalSales = obj.optDouble("totalSales", 0.0).coerceAtLeast(0.0),
+                    expectedCash = obj.optDouble("expectedCash", 0.0),
+                    countedCash = if (obj.isNull("countedCash")) null else obj.optDouble("countedCash"),
+                    difference = obj.optDouble("difference", 0.0),
+                    closingNote = obj.optString("closingNote", "")
+                )
+            )
+        }
+
         BackupPayload(
             schemaVersion = schemaVersion,
             exportedAt = root.optLong("exportedAt", System.currentTimeMillis()),
@@ -332,7 +426,9 @@ object BackupManager {
             products = products,
             movements = movements,
             users = users,
-            cashClosures = closures
+            cashClosures = closures,
+            units = units,
+            cashRegisterSessions = sessions
         )
     }
 }

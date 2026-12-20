@@ -120,21 +120,63 @@ class MarketRepository(
     private val database: MercaditoDatabase
 ) {
     private val categoryDao = database.categoryDao()
+    private val unitDao = database.unitDao()
     private val productDao = database.productDao()
     private val movementDao = database.movementDao()
     private val userDao = database.userDao()
     private val cashClosureDao = database.cashClosureDao()
+    private val cashRegisterSessionDao = database.cashRegisterSessionDao()
 
     val categories: Flow<List<CategoryEntity>> = categoryDao.observeAll()
+    val units: Flow<List<UnitEntity>> = unitDao.observeAll()
     val products: Flow<List<ProductEntity>> = productDao.observeAll()
     val allMovements: Flow<List<MovementEntity>> = movementDao.observeAll()
     val users: Flow<List<UserEntity>> = userDao.observeAll()
     val cashClosures: Flow<List<CashClosureEntity>> = cashClosureDao.observeAll()
+    val cashRegisterSessions: Flow<List<CashRegisterSessionEntity>> = cashRegisterSessionDao.observeAll()
 
     suspend fun ensureDefaultCategoriesIfEmpty() {
         if (categoryDao.getAll().isEmpty()) {
             categoryDao.insertAll(MarketCatalog.categories.map { CategoryEntity(name = it) })
         }
+    }
+
+    suspend fun ensureDefaultUnitsIfEmpty() {
+        if (unitDao.getAll().isEmpty()) {
+            unitDao.insertAll(MarketCatalog.units.map { UnitEntity(name = it) })
+        }
+    }
+
+    suspend fun addUnit(name: String): OperationResult {
+        val clean = name.trim()
+        if (clean.isBlank()) return OperationResult.Error("Escribe el nombre o abreviatura de la unidad.")
+        val existing = unitDao.getByName(clean)
+        if (existing != null) return OperationResult.Error("La unidad \"$clean\" ya existe.")
+        unitDao.insert(UnitEntity(name = clean))
+        return OperationResult.Success("Unidad \"$clean\" agregada.")
+    }
+
+    suspend fun renameUnit(unit: UnitEntity, newName: String): OperationResult {
+        val clean = newName.trim()
+        if (clean.isBlank()) return OperationResult.Error("El nombre de la unidad no puede estar vacío.")
+        val existing = unitDao.getByName(clean)
+        if (existing != null && existing.id != unit.id) {
+            return OperationResult.Error("Ya existe otra unidad llamada \"$clean\".")
+        }
+        database.withTransaction {
+            unitDao.update(unit.copy(name = clean))
+            productDao.renameUnit(unit.name, clean)
+            movementDao.renameUnit(unit.name, clean)
+        }
+        return OperationResult.Success("Unidad actualizada a \"$clean\".")
+    }
+
+    suspend fun deleteUnit(unit: UnitEntity): OperationResult {
+        if (unitDao.getAll().size <= 1) {
+            return OperationResult.Error("Debe existir al menos una unidad de medida.")
+        }
+        unitDao.delete(unit)
+        return OperationResult.Success("Unidad \"${unit.name}\" eliminada.")
     }
 
     suspend fun addCategory(name: String): OperationResult {
@@ -487,21 +529,96 @@ class MarketRepository(
         return OperationResult.Success("Perfil \"${user.displayName}\" eliminado.")
     }
 
-    suspend fun saveCashClosure(closure: CashClosureEntity): CashClosureEntity {
-        val id = cashClosureDao.insert(closure)
-        return closure.copy(id = id)
+    suspend fun openCashRegister(
+        user: UserEntity?,
+        openingCash: Double,
+        note: String
+    ): Result<CashRegisterSessionEntity> = runCatching {
+        database.withTransaction {
+            val active = cashRegisterSessionDao.getActiveSession()
+            if (active != null) {
+                return@withTransaction active
+            }
+            val now = System.currentTimeMillis()
+            val entity = CashRegisterSessionEntity(
+                dateKey = todayDateKey(now),
+                openedAt = now,
+                openedByUserId = user?.id,
+                openedByName = user?.displayName.orEmpty().ifBlank { "Usuario" },
+                openedByRole = user?.role ?: UserRole.CASHIER,
+                openingCash = openingCash.coerceAtLeast(0.0),
+                openingNote = note.trim(),
+                isOpen = true
+            )
+            val id = cashRegisterSessionDao.insert(entity)
+            entity.copy(id = id)
+        }
+    }
+
+    suspend fun saveCashClosure(
+        closure: CashClosureEntity,
+        closingUser: UserEntity?
+    ): CashClosureEntity {
+        return database.withTransaction {
+            val id = cashClosureDao.insert(closure)
+            val savedClosure = closure.copy(id = id)
+            val active = cashRegisterSessionDao.getActiveSession()
+            if (active != null) {
+                cashRegisterSessionDao.update(
+                    active.copy(
+                        isOpen = false,
+                        closedAt = savedClosure.closedAt,
+                        closedByUserId = closingUser?.id,
+                        closedByName = savedClosure.closedByName,
+                        closedByRole = closingUser?.role ?: UserRole.CASHIER,
+                        closureId = savedClosure.id,
+                        totalSales = savedClosure.totalSales,
+                        expectedCash = savedClosure.expectedCash,
+                        countedCash = savedClosure.countedCash,
+                        difference = savedClosure.difference,
+                        closingNote = savedClosure.note
+                    )
+                )
+            } else {
+                // Record a self-contained closed session so the open/close log stays complete
+                cashRegisterSessionDao.insert(
+                    CashRegisterSessionEntity(
+                        dateKey = savedClosure.dateKey,
+                        openedAt = savedClosure.startedAt,
+                        openedByUserId = closingUser?.id,
+                        openedByName = savedClosure.closedByName,
+                        openedByRole = closingUser?.role ?: UserRole.CASHIER,
+                        openingCash = savedClosure.openingCash,
+                        isOpen = false,
+                        closedAt = savedClosure.closedAt,
+                        closedByUserId = closingUser?.id,
+                        closedByName = savedClosure.closedByName,
+                        closedByRole = closingUser?.role ?: UserRole.CASHIER,
+                        closureId = savedClosure.id,
+                        totalSales = savedClosure.totalSales,
+                        expectedCash = savedClosure.expectedCash,
+                        countedCash = savedClosure.countedCash,
+                        difference = savedClosure.difference,
+                        closingNote = savedClosure.note
+                    )
+                )
+            }
+            savedClosure
+        }
     }
 
     suspend fun buildBackupPayload(settings: BusinessSettings): BackupPayload {
         return BackupPayload(
-            schemaVersion = 2,
+            schemaVersion = 3,
             exportedAt = System.currentTimeMillis(),
             settings = settings,
             categories = categoryDao.getAll(),
             products = productDao.getAll(),
             movements = movementDao.getAll(),
             users = userDao.getAll(),
-            cashClosures = cashClosureDao.getAll()
+            cashClosures = cashClosureDao.getAll(),
+            units = unitDao.getAll(),
+            cashRegisterSessions = cashRegisterSessionDao.getAll()
         )
     }
 
@@ -513,7 +630,9 @@ class MarketRepository(
             movementDao.deleteAll()
             productDao.deleteAll()
             categoryDao.deleteAll()
+            unitDao.deleteAll()
             cashClosureDao.deleteAll()
+            cashRegisterSessionDao.deleteAll()
 
             val categoriesToInsert = if (payload.categories.isNotEmpty()) {
                 payload.categories
@@ -521,6 +640,14 @@ class MarketRepository(
                 MarketCatalog.categories.map { CategoryEntity(name = it) }
             }
             categoryDao.insertAll(categoriesToInsert)
+
+            val unitsToInsert = if (payload.units.isNotEmpty()) {
+                payload.units
+            } else {
+                MarketCatalog.units.map { UnitEntity(name = it) }
+            }
+            unitDao.insertAll(unitsToInsert)
+
             if (payload.products.isNotEmpty()) {
                 productDao.insertAll(payload.products)
             }
@@ -529,6 +656,9 @@ class MarketRepository(
             }
             if (payload.cashClosures.isNotEmpty()) {
                 cashClosureDao.insertAll(payload.cashClosures)
+            }
+            if (payload.cashRegisterSessions.isNotEmpty()) {
+                cashRegisterSessionDao.insertAll(payload.cashRegisterSessions)
             }
             if (payload.users.isNotEmpty()) {
                 userDao.deleteAll()
@@ -545,17 +675,21 @@ class MarketRepository(
         database.withTransaction {
             movementDao.deleteAll()
             cashClosureDao.deleteAll()
+            cashRegisterSessionDao.deleteAll()
         }
-        return OperationResult.Success("Historial de movimientos y cierres borrado.")
+        return OperationResult.Success("Historial de movimientos, cierres y turnos borrado.")
     }
 
     suspend fun resetAllData(): OperationResult {
         database.withTransaction {
             movementDao.deleteAll()
             cashClosureDao.deleteAll()
+            cashRegisterSessionDao.deleteAll()
             productDao.deleteAll()
             categoryDao.deleteAll()
+            unitDao.deleteAll()
             categoryDao.insertAll(MarketCatalog.categories.map { CategoryEntity(name = it) })
+            unitDao.insertAll(MarketCatalog.units.map { UnitEntity(name = it) })
         }
         return OperationResult.Success("Todos los datos locales fueron eliminados.")
     }

@@ -23,6 +23,8 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AssignmentTurnedIn
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -56,6 +58,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.CashClosureEntity
+import com.example.data.CashRegisterSessionEntity
 import com.example.data.MovementEntity
 import com.example.data.MovementType
 import com.example.ui.MercaditoUiState
@@ -86,6 +90,7 @@ fun ReportsScreen(
     val summary = state.selectedDaySummary
     var showDatePicker by remember { mutableStateOf(false) }
     var pendingUndo by remember { mutableStateOf<MovementEntity?>(null) }
+    var showAllSessions by remember { mutableStateOf(false) }
 
     if (showDatePicker) {
         val pickerState = rememberDatePickerState(
@@ -426,6 +431,89 @@ fun ReportsScreen(
             }
         }
 
+        // Cash register open / close log (visible to Admin)
+        item {
+            val sessionsToShow = if (showAllSessions) state.cashRegisterSessions else state.selectedDaySessions
+            val dtFmt = remember { java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.US) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Aperturas y cierres (${sessionsToShow.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !showAllSessions,
+                            onClick = { showAllSessions = false },
+                            label = { Text("Este día") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                        FilterChip(
+                            selected = showAllSessions,
+                            onClick = { showAllSessions = true },
+                            label = { Text("Todo") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
+                MarketCard(modifier = Modifier.fillMaxWidth()) {
+                    if (sessionsToShow.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Sin registros de caja",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Cada vez que un dependiente o administrador abra o cierre la caja quedará registrado aquí con fecha y hora.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.mutedText
+                            )
+                        }
+                    } else {
+                        Column {
+                            sessionsToShow.forEachIndexed { idx, session ->
+                                val linkedClosure = session.closureId?.let { cid ->
+                                    state.cashClosures.firstOrNull { it.id == cid }
+                                }
+                                CashRegisterSessionRow(
+                                    session = session,
+                                    currencySymbol = sym,
+                                    dateTimeFormatter = dtFmt,
+                                    onClick = linkedClosure?.let { closure ->
+                                        { onOpenClosure(closure) }
+                                    }
+                                )
+                                if (idx < sessionsToShow.lastIndex) {
+                                    HorizontalDivider(
+                                        color = ext.cardBorder,
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Cash register closures for the selected day
         if (state.selectedDayClosures.isNotEmpty()) {
             item {
@@ -607,5 +695,134 @@ private fun FinanceLine(label: String, value: String, valueColor: Color) {
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
         Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = valueColor)
+    }
+}
+
+@Composable
+private fun CashRegisterSessionRow(
+    session: CashRegisterSessionEntity,
+    currencySymbol: String,
+    dateTimeFormatter: java.text.SimpleDateFormat,
+    onClick: (() -> Unit)?
+) {
+    val ext = MercaditoTokens.colors
+    val content: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (session.isOpen) ext.positiveContainer
+                                else MaterialTheme.colorScheme.primaryContainer
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (session.isOpen) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = if (session.isOpen) ext.positive else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (session.isOpen) ext.positiveContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = if (session.isOpen) "ABIERTA" else "CERRADA",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (session.isOpen) ext.positive else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (!session.isOpen) {
+                    Text(
+                        text = FormatUtils.currency(session.totalSales, currencySymbol),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Open timestamp line
+            Text(
+                text = "Apertura: ${dateTimeFormatter.format(java.util.Date(session.openedAt))} · ${session.openedByName} (${session.openedByRole.label})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = "Fondo inicial: ${FormatUtils.currency(session.openingCash, currencySymbol)}" +
+                    if (session.openingNote.isNotBlank()) " · ${session.openingNote}" else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.mutedText
+            )
+
+            // Close timestamp line if closed
+            session.closedAt?.let { closedAt ->
+                val roleLabel = session.closedByRole?.label?.let { " ($it)" } ?: ""
+                Text(
+                    text = "Cierre: ${dateTimeFormatter.format(java.util.Date(closedAt))} · ${session.closedByName}$roleLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium
+                )
+                val diffText = session.countedCash?.let { counted ->
+                    val prefix = if (session.difference > 0) "+" else ""
+                    " · Contado: ${FormatUtils.currency(counted, currencySymbol)} ($prefix${FormatUtils.currency(session.difference, currencySymbol)})"
+                } ?: ""
+                Text(
+                    text = "Esperado: ${FormatUtils.currency(session.expectedCash, currencySymbol)}$diffText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (session.countedCash != null && session.difference < -0.01) ext.merma else ext.mutedText
+                )
+                if (session.closingNote.isNotBlank()) {
+                    Text(
+                        text = "Nota cierre: ${session.closingNote}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.mutedText
+                    )
+                }
+            }
+            if (onClick != null) {
+                Text(
+                    text = "Toca para ver el desglose completo y PDF",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            color = Color.Transparent,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            content()
+        }
+    } else {
+        content()
     }
 }
