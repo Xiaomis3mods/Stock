@@ -18,8 +18,28 @@ data class BusinessSettings(
     val address: String = "",
     val currencySymbol: String = "CUP",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val isInitialSetupDone: Boolean = false
-)
+    val isInitialSetupDone: Boolean = false,
+    val licensePlan: LicensePlan = LicensePlan.PRO,
+    val licenseActivatedAt: Long = 0L,
+    val licenseExpiresAt: Long? = null,
+    val licenseLastSeenAt: Long = 0L,
+    val businessUpdatedAt: Long = 0L
+) {
+    fun effectiveNow(wallClockMillis: Long = System.currentTimeMillis()): Long {
+        return maxOf(wallClockMillis, licenseLastSeenAt)
+    }
+
+    fun remainingLicenseMillis(wallClockMillis: Long = System.currentTimeMillis()): Long? {
+        val expiresAt = licenseExpiresAt ?: return null
+        return (expiresAt - effectiveNow(wallClockMillis)).coerceAtLeast(0L)
+    }
+
+    fun isLicenseExpired(wallClockMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!isInitialSetupDone) return false
+        val expiresAt = licenseExpiresAt ?: return false
+        return effectiveNow(wallClockMillis) >= expiresAt
+    }
+}
 
 class SettingsRepository(context: Context) {
     private val prefs = context.getSharedPreferences("mercadito_settings", Context.MODE_PRIVATE)
@@ -38,6 +58,9 @@ class SettingsRepository(context: Context) {
 
     private fun readSettings(): BusinessSettings {
         val normalizedCurrency = normalizeCurrency(prefs.getString("currency_symbol", "CUP"))
+        val plan = LicensePlan.fromCodeOrName(prefs.getString("license_plan", LicensePlan.PRO.name))
+        val rawExpiresAt = prefs.getLong("license_expires_at", -1L)
+        val expiresAt = if (plan.isPro || rawExpiresAt <= 0L) null else rawExpiresAt
         return BusinessSettings(
             businessName = prefs.getString("business_name", "Mi Mercado").orEmpty().ifBlank { "Mi Mercado" },
             businessType = prefs.getString("business_type", "Mercado / Agro").orEmpty().ifBlank { "Mercado / Agro" },
@@ -46,18 +69,31 @@ class SettingsRepository(context: Context) {
             address = prefs.getString("address", "").orEmpty(),
             currencySymbol = normalizedCurrency,
             themeMode = readThemeMode(prefs.getString("theme_mode", ThemeMode.SYSTEM.name)),
-            isInitialSetupDone = prefs.getBoolean("initial_setup_done", false)
+            isInitialSetupDone = prefs.getBoolean("initial_setup_done", false),
+            licensePlan = plan,
+            licenseActivatedAt = prefs.getLong("license_activated_at", 0L),
+            licenseExpiresAt = expiresAt,
+            licenseLastSeenAt = prefs.getLong("license_last_seen_at", 0L),
+            businessUpdatedAt = prefs.getLong("business_updated_at", 0L)
         )
     }
 
-    fun updateSettings(updated: BusinessSettings) {
+    fun updateSettings(updated: BusinessSettings, bumpBusinessTimestamp: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val nextBusinessUpdatedAt = if (bumpBusinessTimestamp) {
+            maxOf(now, _settings.value.businessUpdatedAt + 1L)
+        } else {
+            updated.businessUpdatedAt
+        }
         val clean = updated.copy(
             businessName = updated.businessName.trim().ifBlank { "Mi Mercado" },
             businessType = updated.businessType.trim().ifBlank { "Mercado / Agro" },
             ownerName = updated.ownerName.trim(),
             phone = updated.phone.trim(),
             address = updated.address.trim(),
-            currencySymbol = normalizeCurrency(updated.currencySymbol)
+            currencySymbol = normalizeCurrency(updated.currencySymbol),
+            licenseExpiresAt = if (updated.licensePlan.isPro) null else updated.licenseExpiresAt,
+            businessUpdatedAt = nextBusinessUpdatedAt
         )
         prefs.edit()
             .putString("business_name", clean.businessName)
@@ -68,12 +104,81 @@ class SettingsRepository(context: Context) {
             .putString("currency_symbol", clean.currencySymbol)
             .putString("theme_mode", clean.themeMode.name)
             .putBoolean("initial_setup_done", clean.isInitialSetupDone)
+            .putString("license_plan", clean.licensePlan.name)
+            .putLong("license_activated_at", clean.licenseActivatedAt)
+            .putLong("license_expires_at", clean.licenseExpiresAt ?: -1L)
+            .putLong("license_last_seen_at", clean.licenseLastSeenAt)
+            .putLong("business_updated_at", clean.businessUpdatedAt)
             .apply()
         _settings.value = clean
     }
 
     fun completeInitialSetup(updated: BusinessSettings) {
-        updateSettings(updated.copy(isInitialSetupDone = true))
+        val now = System.currentTimeMillis()
+        val plan = updated.licensePlan
+        val activatedAt = if (updated.licenseActivatedAt > 0L) updated.licenseActivatedAt else now
+        val expiresAt = plan.computeExpiresAt(activatedAt)
+        updateSettings(
+            updated.copy(
+                isInitialSetupDone = true,
+                licensePlan = plan,
+                licenseActivatedAt = activatedAt,
+                licenseExpiresAt = expiresAt,
+                licenseLastSeenAt = maxOf(updated.licenseLastSeenAt, now),
+                businessUpdatedAt = maxOf(updated.businessUpdatedAt, now)
+            )
+        )
+    }
+
+    /**
+     * Renews the app license without touching any business, product, movement or user data.
+     */
+    fun renewLicense(plan: LicensePlan, nowMillis: Long = System.currentTimeMillis()) {
+        val current = _settings.value
+        val nextLastSeen = maxOf(nowMillis, current.licenseLastSeenAt)
+        val expiresAt = plan.computeExpiresAt(nowMillis)
+        updateSettings(
+            current.copy(
+                licensePlan = plan,
+                licenseActivatedAt = nowMillis,
+                licenseExpiresAt = expiresAt,
+                licenseLastSeenAt = nextLastSeen
+            )
+        )
+    }
+
+    /**
+     * Advances the monotonic last-seen timestamp to guard timed licenses against clock rollback.
+     */
+    fun recordLicenseHeartbeat(nowMillis: Long = System.currentTimeMillis()) {
+        val current = _settings.value
+        if (current.licenseExpiresAt == null) return
+        if (nowMillis > current.licenseLastSeenAt + 25_000L) {
+            prefs.edit().putLong("license_last_seen_at", nowMillis).apply()
+            _settings.value = current.copy(licenseLastSeenAt = nowMillis)
+        }
+    }
+
+    fun mergeRemoteBusinessProfile(remote: BusinessSettings, remoteUpdatedAt: Long): Boolean {
+        val current = _settings.value
+        if (remoteUpdatedAt <= 0L || remoteUpdatedAt <= current.businessUpdatedAt) return false
+        val merged = current.copy(
+            businessName = remote.businessName.trim().ifBlank { current.businessName },
+            businessType = remote.businessType.trim().ifBlank { current.businessType },
+            ownerName = remote.ownerName.trim(),
+            phone = remote.phone.trim(),
+            address = remote.address.trim(),
+            currencySymbol = normalizeCurrency(remote.currencySymbol),
+            businessUpdatedAt = remoteUpdatedAt
+        )
+        val changed = merged.businessName != current.businessName ||
+            merged.businessType != current.businessType ||
+            merged.ownerName != current.ownerName ||
+            merged.phone != current.phone ||
+            merged.address != current.address ||
+            merged.currencySymbol != current.currencySymbol
+        updateSettings(merged, bumpBusinessTimestamp = false)
+        return changed
     }
 
     fun updateThemeMode(mode: ThemeMode) {
@@ -81,7 +186,7 @@ class SettingsRepository(context: Context) {
     }
 
     fun updateCurrency(currency: String) {
-        updateSettings(_settings.value.copy(currencySymbol = currency))
+        updateSettings(_settings.value.copy(currencySymbol = currency), bumpBusinessTimestamp = true)
     }
 
     fun verifyAdminPassword(candidate: String): Boolean {
@@ -665,10 +770,249 @@ class MarketRepository(
                 userDao.insertAll(payload.users)
             }
         }
-        settingsRepository.updateSettings(payload.settings)
+        settingsRepository.updateSettings(
+            payload.settings.copy(
+                licensePlan = settingsRepository.settings.value.licensePlan,
+                licenseActivatedAt = settingsRepository.settings.value.licenseActivatedAt,
+                licenseExpiresAt = settingsRepository.settings.value.licenseExpiresAt,
+                licenseLastSeenAt = settingsRepository.settings.value.licenseLastSeenAt,
+                businessUpdatedAt = maxOf(System.currentTimeMillis(), settingsRepository.settings.value.businessUpdatedAt + 1L)
+            )
+        )
         return OperationResult.Success(
             "Copia restaurada: ${payload.products.size} producto(s), ${payload.movements.size} movimiento(s)."
         )
+    }
+
+    /**
+     * Conflict-safe bidirectional merge for local WiFi LAN sync.
+     * Never deletes existing local data and accurately merges concurrent sales stock deltas.
+     */
+    suspend fun mergeSyncPayload(
+        payload: BackupPayload,
+        settingsRepository: SettingsRepository,
+        remoteBusinessUpdatedAt: Long
+    ): Boolean {
+        val dbChanged = database.withTransaction {
+            var changed = false
+
+            // 1. Categories (union by case-insensitive name)
+            val existingCategories = categoryDao.getAll()
+                .map { it.name.trim().lowercase(Locale.US) }
+                .toMutableSet()
+            payload.categories.forEach { cat ->
+                val clean = cat.name.trim()
+                val key = clean.lowercase(Locale.US)
+                if (clean.isNotBlank() && existingCategories.add(key)) {
+                    categoryDao.insert(CategoryEntity(name = clean))
+                    changed = true
+                }
+            }
+
+            // 2. Units (union by case-insensitive name)
+            val existingUnits = unitDao.getAll()
+                .map { it.name.trim().lowercase(Locale.US) }
+                .toMutableSet()
+            payload.units.forEach { unit ->
+                val clean = unit.name.trim()
+                val key = clean.lowercase(Locale.US)
+                if (clean.isNotBlank() && existingUnits.add(key)) {
+                    unitDao.insert(UnitEntity(name = clean))
+                    changed = true
+                }
+            }
+
+            // 3. Users (union by lowercase username; keep existing local users safe)
+            val existingUsersByName = userDao.getAll()
+                .associateBy { it.username.trim().lowercase(Locale.US) }
+                .toMutableMap()
+            payload.users.forEach { remoteUser ->
+                val uname = remoteUser.username.trim().lowercase(Locale.US)
+                if (uname.isBlank() || remoteUser.passwordHash.isBlank()) return@forEach
+                val local = existingUsersByName[uname]
+                if (local == null) {
+                    val insertedId = userDao.insert(remoteUser.copy(id = 0, username = uname))
+                    existingUsersByName[uname] = remoteUser.copy(id = insertedId, username = uname)
+                    changed = true
+                }
+            }
+
+            // 4. Products (match by lowercase name; track newly inserted vs pre-existing)
+            val localProductsByName = productDao.getAll()
+                .associateBy { it.name.trim().lowercase(Locale.US) }
+                .toMutableMap()
+            val newlyInsertedProductNames = mutableSetOf<String>()
+            val pendingMetaUpdates = mutableMapOf<String, ProductEntity>()
+            payload.products.forEach { remoteProd ->
+                val cleanName = remoteProd.name.trim()
+                val key = cleanName.lowercase(Locale.US)
+                if (cleanName.isBlank()) return@forEach
+                val local = localProductsByName[key]
+                if (local == null) {
+                    val insertedId = productDao.insert(remoteProd.copy(id = 0, name = cleanName))
+                    val saved = remoteProd.copy(id = insertedId, name = cleanName)
+                    localProductsByName[key] = saved
+                    newlyInsertedProductNames.add(key)
+                    changed = true
+                } else if (remoteProd.updatedAt > local.updatedAt) {
+                    pendingMetaUpdates[key] = remoteProd
+                }
+            }
+
+            // 5. Movements (union append-only events by natural key; compute stock deltas for pre-existing products)
+            fun movementKey(
+                timestamp: Long,
+                productName: String,
+                type: MovementType,
+                quantity: Double,
+                performedBy: String
+            ): String {
+                val qtyStr = String.format(Locale.US, "%.4f", quantity)
+                return "$timestamp|${productName.trim().lowercase(Locale.US)}|${type.name}|$qtyStr|${performedBy.trim().lowercase(Locale.US)}"
+            }
+
+            val existingMovs = movementDao.getAll()
+            val existingMovKeys = existingMovs
+                .map { movementKey(it.timestamp, it.productName, it.type, it.quantity, it.performedBy) }
+                .toMutableSet()
+            val latestLocalMovByProduct = existingMovs
+                .groupBy { it.productName.trim().lowercase(Locale.US) }
+                .mapValues { (_, list) -> list.maxOfOrNull { it.timestamp } ?: 0L }
+
+            val stockDeltaByProductName = mutableMapOf<String, Double>()
+            payload.movements.forEach { remoteMov ->
+                val key = movementKey(
+                    remoteMov.timestamp,
+                    remoteMov.productName,
+                    remoteMov.type,
+                    remoteMov.quantity,
+                    remoteMov.performedBy
+                )
+                if (existingMovKeys.add(key)) {
+                    val prodKey = remoteMov.productName.trim().lowercase(Locale.US)
+                    val matchedProduct = localProductsByName[prodKey]
+                    movementDao.insert(
+                        remoteMov.copy(
+                            id = 0,
+                            productId = matchedProduct?.id
+                        )
+                    )
+                    if (matchedProduct != null && prodKey !in newlyInsertedProductNames) {
+                        val delta = if (remoteMov.type.isOutgoing) -remoteMov.quantity else remoteMov.quantity
+                        stockDeltaByProductName[prodKey] = (stockDeltaByProductName[prodKey] ?: 0.0) + delta
+                    }
+                    changed = true
+                }
+            }
+
+            // Apply merged metadata + delta-adjusted stock to pre-existing products
+            val productsToUpdate = (pendingMetaUpdates.keys + stockDeltaByProductName.keys).distinct()
+            productsToUpdate.forEach { prodKey ->
+                val local = localProductsByName[prodKey] ?: return@forEach
+                val remoteMeta = pendingMetaUpdates[prodKey]
+                val delta = stockDeltaByProductName[prodKey] ?: 0.0
+                val hasDelta = kotlin.math.abs(delta) > 0.00001
+                val updatedStock = when {
+                    hasDelta -> (local.stock + delta).coerceAtLeast(0.0)
+                    remoteMeta != null && (latestLocalMovByProduct[prodKey] ?: 0L) <= remoteMeta.updatedAt ->
+                        remoteMeta.stock.coerceAtLeast(0.0)
+                    else -> local.stock
+                }
+                val mergedProduct = if (remoteMeta != null) {
+                    local.copy(
+                        category = remoteMeta.category,
+                        unit = remoteMeta.unit,
+                        costPrice = remoteMeta.costPrice,
+                        salePrice = remoteMeta.salePrice,
+                        stock = updatedStock,
+                        minStock = remoteMeta.minStock,
+                        notes = remoteMeta.notes,
+                        updatedAt = maxOf(local.updatedAt, remoteMeta.updatedAt)
+                    )
+                } else {
+                    local.copy(
+                        stock = updatedStock,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                }
+                if (mergedProduct != local) {
+                    productDao.update(mergedProduct)
+                    changed = true
+                }
+            }
+
+            // 6. Cash closures (union by closedAt + closedByName + totalSales)
+            fun closureKey(closedAt: Long, closedByName: String, totalSales: Double): String {
+                return "$closedAt|${closedByName.trim().lowercase(Locale.US)}|${String.format(Locale.US, "%.2f", totalSales)}"
+            }
+
+            val existingClosureKeys = cashClosureDao.getAll()
+                .map { closureKey(it.closedAt, it.closedByName, it.totalSales) }
+                .toMutableSet()
+            payload.cashClosures.forEach { remoteClosure ->
+                val key = closureKey(remoteClosure.closedAt, remoteClosure.closedByName, remoteClosure.totalSales)
+                if (existingClosureKeys.add(key)) {
+                    cashClosureDao.insert(remoteClosure.copy(id = 0))
+                    changed = true
+                }
+            }
+
+            // 7. Cash register sessions (match by openedAt + openedByName; prefer closed state if closed anywhere)
+            fun sessionKey(openedAt: Long, openedByName: String): String {
+                return "$openedAt|${openedByName.trim().lowercase(Locale.US)}"
+            }
+
+            val existingSessions = cashRegisterSessionDao.getAll()
+                .associateBy { sessionKey(it.openedAt, it.openedByName) }
+                .toMutableMap()
+            payload.cashRegisterSessions.forEach { remoteSession ->
+                val key = sessionKey(remoteSession.openedAt, remoteSession.openedByName)
+                val local = existingSessions[key]
+                if (local == null) {
+                    cashRegisterSessionDao.insert(remoteSession.copy(id = 0))
+                    changed = true
+                } else if (local.isOpen && !remoteSession.isOpen) {
+                    cashRegisterSessionDao.update(
+                        local.copy(
+                            isOpen = false,
+                            closedAt = remoteSession.closedAt,
+                            closedByName = remoteSession.closedByName,
+                            closedByRole = remoteSession.closedByRole,
+                            totalSales = remoteSession.totalSales,
+                            expectedCash = remoteSession.expectedCash,
+                            countedCash = remoteSession.countedCash,
+                            difference = remoteSession.difference,
+                            closingNote = remoteSession.closingNote
+                        )
+                    )
+                    changed = true
+                } else if (!local.isOpen && !remoteSession.isOpen &&
+                    (remoteSession.closedAt ?: 0L) > (local.closedAt ?: 0L)
+                ) {
+                    cashRegisterSessionDao.update(
+                        local.copy(
+                            closedAt = remoteSession.closedAt,
+                            closedByName = remoteSession.closedByName,
+                            closedByRole = remoteSession.closedByRole,
+                            totalSales = remoteSession.totalSales,
+                            expectedCash = remoteSession.expectedCash,
+                            countedCash = remoteSession.countedCash,
+                            difference = remoteSession.difference,
+                            closingNote = remoteSession.closingNote
+                        )
+                    )
+                    changed = true
+                }
+            }
+
+            changed
+        }
+
+        val settingsChanged = settingsRepository.mergeRemoteBusinessProfile(
+            remote = payload.settings,
+            remoteUpdatedAt = remoteBusinessUpdatedAt
+        )
+        return dbChanged || settingsChanged
     }
 
     suspend fun clearAllMovements(): OperationResult {

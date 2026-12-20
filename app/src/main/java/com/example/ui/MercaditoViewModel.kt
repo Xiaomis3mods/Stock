@@ -13,6 +13,7 @@ import com.example.data.CashRegisterSessionEntity
 import com.example.data.CategoryEntity
 import com.example.data.ClosureCategoryLine
 import com.example.data.ClosureProductLine
+import com.example.data.LicensePlan
 import com.example.data.MarketCatalog
 import com.example.data.MarketRepository
 import com.example.data.MercaditoDatabase
@@ -26,6 +27,9 @@ import com.example.data.UnitEntity
 import com.example.data.UserEntity
 import com.example.data.UserRole
 import com.example.pdf.PdfReportGenerator
+import com.example.sync.DiscoveredPeer
+import com.example.sync.LocalWifiSyncManager
+import com.example.sync.SyncUiState
 import com.example.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -36,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -169,6 +174,29 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     private val repository = MarketRepository(database)
     private val settingsRepository = SettingsRepository(application)
 
+    private val syncManager = LocalWifiSyncManager(
+        context = application,
+        businessNameProvider = { settingsRepository.settings.value.businessName },
+        snapshotBuilder = {
+            val currentSettings = settingsRepository.settings.value
+            val payload = repository.buildBackupPayload(currentSettings)
+            BackupManager.exportToJson(payload) to currentSettings.businessUpdatedAt
+        },
+        snapshotApplier = { payloadJson, remoteBusinessUpdatedAt ->
+            val parsed = BackupManager.parseFromJson(payloadJson).getOrNull()
+                ?: return@LocalWifiSyncManager false
+            repository.mergeSyncPayload(
+                payload = parsed,
+                settingsRepository = settingsRepository,
+                remoteBusinessUpdatedAt = remoteBusinessUpdatedAt
+            )
+        },
+        onEventMessage = { message, isError ->
+            emitSnackbar(message, isError)
+        }
+    )
+    val syncState: StateFlow<SyncUiState> = syncManager.state
+
     private val _selectedDateKey = MutableStateFlow(MarketRepository.todayDateKey())
     private val _searchQuery = MutableStateFlow("")
     private val _selectedCategory = MutableStateFlow("Todas")
@@ -246,6 +274,33 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                 _allMovementsSnapshot.value = list
             }
         }
+        // Broadcast local data changes in real time to paired WiFi LAN devices
+        viewModelScope.launch {
+            repository.products.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+        viewModelScope.launch {
+            repository.categories.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+        viewModelScope.launch {
+            repository.units.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+        viewModelScope.launch {
+            repository.allMovements.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+        viewModelScope.launch {
+            repository.users.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+        viewModelScope.launch {
+            repository.cashClosures.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+        viewModelScope.launch {
+            repository.cashRegisterSessions.drop(1).collect { syncManager.notifyLocalDataChanged() }
+        }
+    }
+
+    override fun onCleared() {
+        syncManager.shutdown()
+        super.onCleared()
     }
 
     private val authBundle = combine(
@@ -405,12 +460,56 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateSettings(settings: BusinessSettings) {
         if (!requireAdmin()) return
-        settingsRepository.updateSettings(settings)
+        settingsRepository.updateSettings(settings, bumpBusinessTimestamp = true)
+        syncManager.refreshBusinessIdentity()
+        syncManager.notifyLocalDataChanged()
         emitSnackbar("Datos del negocio actualizados.")
     }
 
     fun verifyAdminPassword(candidate: String): Boolean {
         return settingsRepository.verifyAdminPassword(candidate)
+    }
+
+    fun renewLicense(plan: LicensePlan) {
+        settingsRepository.renewLicense(plan)
+        emitSnackbar("Licencia renovada: ${plan.label}. Tus datos se conservaron intactos.")
+    }
+
+    fun heartbeatLicense(nowMillis: Long) {
+        settingsRepository.recordLicenseHeartbeat(nowMillis)
+    }
+
+    fun setWifiSyncEnabled(enabled: Boolean) {
+        if (!requireAdmin()) return
+        syncManager.setEnabled(enabled)
+    }
+
+    fun startWifiScan() {
+        if (!requireAdmin()) return
+        syncManager.startSmartScan()
+    }
+
+    fun stopWifiScan() {
+        syncManager.stopSmartScan()
+    }
+
+    fun requestPairWithPeer(peer: DiscoveredPeer) {
+        if (!requireAdmin()) return
+        syncManager.requestPair(peer)
+    }
+
+    fun respondToPairRequest(accept: Boolean) {
+        syncManager.respondToPairRequest(accept)
+    }
+
+    fun unpairPeer(deviceId: String) {
+        if (!requireAdmin()) return
+        syncManager.unpairPeer(deviceId)
+    }
+
+    fun syncNow() {
+        if (!requireAdmin()) return
+        syncManager.syncNow()
     }
 
     fun completeInitialSetupWithAdmin(
@@ -545,6 +644,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     fun setCurrency(currency: String) {
         if (!requireAdmin()) return
         settingsRepository.updateCurrency(currency)
+        syncManager.notifyLocalDataChanged()
         emitSnackbar("Moneda cambiada a $currency.")
     }
 

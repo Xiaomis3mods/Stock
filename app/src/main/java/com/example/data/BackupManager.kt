@@ -46,6 +46,7 @@ object BackupManager {
                     put("address", payload.settings.address)
                     put("currencySymbol", payload.settings.currencySymbol)
                     put("themeMode", payload.settings.themeMode.name)
+                    put("businessUpdatedAt", payload.settings.businessUpdatedAt)
                 }
             )
 
@@ -244,7 +245,8 @@ object BackupManager {
             address = settingsObj.optString("address", "").trim(),
             currencySymbol = currency,
             themeMode = themeMode,
-            isInitialSetupDone = true
+            isInitialSetupDone = true,
+            businessUpdatedAt = settingsObj.optLong("businessUpdatedAt", 0L)
         )
 
         val categoriesJson = root.optJSONArray("categories") ?: JSONArray()

@@ -102,6 +102,7 @@ import com.example.ui.screens.BusinessScreen
 import com.example.ui.screens.CreateFirstAdminScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.LicenseExpiredScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PosScreen
 import com.example.ui.screens.ReportsScreen
@@ -111,6 +112,7 @@ import com.example.ui.screens.UsersScreen
 import com.example.ui.theme.MercaditoTheme
 import com.example.ui.theme.MercaditoTokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -140,11 +142,27 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MercaditoViewModel = viewModel()
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+            var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+
+            LaunchedEffect(state.settings.licenseExpiresAt, state.settings.isInitialSetupDone) {
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    nowMillis = now
+                    if (state.settings.isInitialSetupDone && state.settings.licenseExpiresAt != null) {
+                        viewModel.heartbeatLicense(now)
+                    }
+                    delay(1_000L)
+                }
+            }
+
             val useDarkTheme = when (state.settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
+            val isExpired = state.settings.isLicenseExpired(nowMillis)
+
             MercaditoTheme(darkTheme = useDarkTheme) {
                 when {
                     !state.usersLoaded -> {
@@ -163,6 +181,15 @@ class MainActivity : ComponentActivity() {
                             onCompleteSetup = viewModel::completeInitialSetupWithAdmin
                         )
                     }
+                    isExpired -> {
+                        LicenseExpiredScreen(
+                            businessName = state.settings.businessName,
+                            expiredPlanLabel = state.settings.licensePlan.label,
+                            expiredAt = state.settings.licenseExpiresAt,
+                            onVerifyPassword = viewModel::verifyAdminPassword,
+                            onRenewLicense = viewModel::renewLicense
+                        )
+                    }
                     !state.hasAdminUser -> {
                         CreateFirstAdminScreen(
                             businessName = state.settings.businessName,
@@ -177,8 +204,40 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     else -> {
-                        MercaditoApp(viewModel = viewModel)
+                        MercaditoApp(
+                            viewModel = viewModel,
+                            nowMillis = nowMillis
+                        )
                     }
+                }
+
+                // Manual approval dialog for incoming local WiFi pairing requests
+                syncState.pendingPairRequest?.let { req ->
+                    AlertDialog(
+                        onDismissRequest = { viewModel.respondToPairRequest(false) },
+                        title = { Text("Solicitud de conexión WiFi") },
+                        text = {
+                            Text(
+                                "El dispositivo \"${req.deviceLabel}\" del negocio \"${req.businessName}\" (${req.host}) desea vincularse para sincronizar datos en tiempo real por WiFi local.\n\n¿Deseas permitir la vinculación?"
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = { viewModel.respondToPairRequest(true) },
+                                modifier = Modifier.testTag("accept_wifi_pair_button")
+                            ) {
+                                Text("Aceptar y vincular")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { viewModel.respondToPairRequest(false) },
+                                modifier = Modifier.testTag("reject_wifi_pair_button")
+                            ) {
+                                Text("Rechazar")
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -187,11 +246,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun MercaditoApp(
-    viewModel: MercaditoViewModel
+    viewModel: MercaditoViewModel,
+    nowMillis: Long
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val busyLabel by viewModel.busyLabel.collectAsStateWithLifecycle()
 
@@ -660,8 +721,16 @@ private fun MercaditoApp(
                                 when (settingsSubTab) {
                                     0 -> SettingsScreen(
                                         state = state,
+                                        syncState = syncState,
+                                        nowMillis = nowMillis,
                                         onSelectTheme = viewModel::setThemeMode,
                                         onSelectCurrency = viewModel::setCurrency,
+                                        onToggleWifiSync = viewModel::setWifiSyncEnabled,
+                                        onStartWifiScan = viewModel::startWifiScan,
+                                        onStopWifiScan = viewModel::stopWifiScan,
+                                        onRequestPair = viewModel::requestPairWithPeer,
+                                        onUnpairPeer = viewModel::unpairPeer,
+                                        onSyncNow = viewModel::syncNow,
                                         onSaveBackup = viewModel::prepareBackupForSave,
                                         onShareBackup = viewModel::prepareBackupForShare,
                                         onImportBackup = {

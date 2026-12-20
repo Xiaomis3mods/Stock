@@ -67,7 +67,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.BusinessSettings
+import com.example.data.LicensePlan
 import com.example.data.MarketCatalog
+import com.example.ui.components.LicensePlanSelector
 import com.example.ui.theme.MercaditoTokens
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -233,6 +235,7 @@ fun SetupLockScreen(
                     var adminPassword by remember { mutableStateOf("") }
                     var adminPasswordConfirm by remember { mutableStateOf("") }
                     var showAdminPass by remember { mutableStateOf(false) }
+                    var selectedLicensePlan by remember { mutableStateOf(LicensePlan.PRO) }
                     var formError by remember { mutableStateOf<String?>(null) }
 
                     Column(
@@ -465,6 +468,13 @@ fun SetupLockScreen(
                                 .testTag("setup_admin_confirm_input")
                         )
 
+                        HorizontalDivider(color = ext.cardBorder)
+
+                        LicensePlanSelector(
+                            selectedPlan = selectedLicensePlan,
+                            onSelectPlan = { selectedLicensePlan = it }
+                        )
+
                         if (formError != null) {
                             Text(
                                 text = formError!!,
@@ -493,6 +503,7 @@ fun SetupLockScreen(
                                     adminPassword != adminPasswordConfirm ->
                                         formError = "Las contraseñas no coinciden."
                                     else -> {
+                                        val now = System.currentTimeMillis()
                                         onCompleteSetup(
                                             BusinessSettings(
                                                 businessName = cleanName,
@@ -501,7 +512,12 @@ fun SetupLockScreen(
                                                 phone = phone,
                                                 address = address,
                                                 currencySymbol = currency,
-                                                isInitialSetupDone = true
+                                                isInitialSetupDone = true,
+                                                licensePlan = selectedLicensePlan,
+                                                licenseActivatedAt = now,
+                                                licenseExpiresAt = selectedLicensePlan.computeExpiresAt(now),
+                                                licenseLastSeenAt = now,
+                                                businessUpdatedAt = now
                                             ),
                                             cleanUser,
                                             ownerName.trim().ifBlank { cleanUser },

@@ -1,0 +1,1049 @@
+package com.example.sync
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Offline local WiFi LAN synchronization engine.
+ * Combines Android NSD (_mercadito._tcp.) with UDP LAN broadcast beacons for reliable
+ * discovery across routers and hotspots without requiring Internet access.
+ *
+ * Devices connect only after manual user approval. Once paired, credentials and last
+ * known addresses are persisted so peers automatically reconnect and sync in real time.
+ */
+class LocalWifiSyncManager(
+    context: Context,
+    private val businessNameProvider: () -> String,
+    private val snapshotBuilder: suspend () -> Pair<String, Long>,
+    private val snapshotApplier: suspend (payloadJson: String, remoteBusinessUpdatedAt: Long) -> Boolean,
+    private val onEventMessage: (message: String, isError: Boolean) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val prefs = SyncPreferences(appContext)
+    private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(
+        SyncUiState(
+            enabled = prefs.isEnabled(),
+            deviceId = prefs.deviceId,
+            deviceLabel = prefs.deviceLabel,
+            pairedPeers = prefs.loadPairedPeers()
+        )
+    )
+    val state: StateFlow<SyncUiState> = _state.asStateFlow()
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var listenPort: Int = 0
+    @Volatile
+    private var udpSocket: DatagramSocket? = null
+    @Volatile
+    private var multicastLock: WifiManager.MulticastLock? = null
+    @Volatile
+    private var isSuppressingLocalPushUntil: Long = 0L
+
+    private var acceptJob: Job? = null
+    private var udpListenJob: Job? = null
+    private var beaconJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var debouncedPushJob: Job? = null
+    private var scanTimeoutJob: Job? = null
+
+    private var registrationListener: NsdManager.RegistrationListener? = null
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val resolvingServices = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val discoveredMap = ConcurrentHashMap<String, DiscoveredPeer>()
+    private val awaitingPairIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val connectedMap = ConcurrentHashMap<String, Long>()
+    private val secureRandom = SecureRandom()
+
+    init {
+        if (prefs.isEnabled()) {
+            startInternal()
+        }
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        prefs.setEnabled(enabled)
+        _state.update { it.copy(enabled = enabled, lastError = null) }
+        if (enabled) {
+            startInternal()
+            onEventMessage("Sincronización WiFi local activada.", false)
+        } else {
+            stopInternal()
+            onEventMessage("Sincronización WiFi local desactivada.", false)
+        }
+    }
+
+    fun refreshBusinessIdentity() {
+        if (_state.value.isRunning) {
+            scope.launch {
+                unregisterNsdService()
+                registerNsdService()
+                sendUdpBeacon()
+            }
+        }
+    }
+
+    fun startSmartScan() {
+        if (!_state.value.enabled) {
+            onEventMessage("Activa primero la sincronización WiFi local.", true)
+            return
+        }
+        if (!_state.value.isRunning) {
+            startInternal()
+        }
+        discoveredMap.clear()
+        refreshDiscoveredList()
+        _state.update {
+            it.copy(
+                isScanning = true,
+                localIp = findLocalIpv4Address(),
+                lastError = null
+            )
+        }
+        acquireMulticastLock()
+        startNsdDiscovery()
+
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = scope.launch {
+            repeat(6) {
+                sendUdpBeacon()
+                delay(2_200L)
+                pruneStalePeers()
+            }
+            stopSmartScan()
+        }
+    }
+
+    fun stopSmartScan() {
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = null
+        stopNsdDiscovery()
+        releaseMulticastLock()
+        _state.update { it.copy(isScanning = false) }
+    }
+
+    fun requestPair(peer: DiscoveredPeer) {
+        if (!_state.value.isRunning) {
+            onEventMessage("Activa la sincronización WiFi local antes de vincular.", true)
+            return
+        }
+        awaitingPairIds.add(peer.deviceId)
+        _state.update { it.copy(awaitingApprovalDeviceIds = awaitingPairIds.toSet(), lastError = null) }
+        scope.launch {
+            val request = JSONObject().apply {
+                put("type", SyncProtocol.TYPE_PAIR_REQUEST)
+                put("deviceId", prefs.deviceId)
+                put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+                put("deviceLabel", prefs.deviceLabel)
+                put("port", listenPort)
+                put("sentAt", System.currentTimeMillis())
+            }
+            val resp = sendTcpRequest(peer.host, peer.port, request)
+            if (resp != null && resp.optString("type") == SyncProtocol.TYPE_ACK) {
+                onEventMessage("Solicitud enviada a \"${peer.businessName}\". Acepta en el otro dispositivo.", false)
+            } else {
+                awaitingPairIds.remove(peer.deviceId)
+                _state.update {
+                    it.copy(
+                        awaitingApprovalDeviceIds = awaitingPairIds.toSet(),
+                        lastError = "No se pudo contactar a ${peer.businessName} (${peer.host})."
+                    )
+                }
+                onEventMessage("No se pudo conectar con \"${peer.businessName}\". Verifica que ambos estén en el mismo WiFi.", true)
+            }
+        }
+    }
+
+    fun respondToPairRequest(accept: Boolean) {
+        val req = _state.value.pendingPairRequest ?: return
+        _state.update { it.copy(pendingPairRequest = null) }
+        scope.launch {
+            if (!accept) {
+                val rejectMsg = JSONObject().apply {
+                    put("type", SyncProtocol.TYPE_PAIR_REJECT)
+                    put("deviceId", prefs.deviceId)
+                    put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+                }
+                sendTcpRequest(req.host, req.port, rejectMsg)
+                onEventMessage("Solicitud de \"${req.businessName}\" rechazada.", false)
+                return@launch
+            }
+
+            val token = generateToken()
+            val now = System.currentTimeMillis()
+            val newPeer = PairedPeer(
+                deviceId = req.deviceId,
+                businessName = req.businessName,
+                deviceLabel = req.deviceLabel,
+                lastHost = req.host,
+                lastPort = req.port,
+                pairToken = token,
+                pairedAt = now,
+                lastSeenAt = now
+            )
+            upsertPairedPeer(newPeer)
+            connectedMap[newPeer.deviceId] = now
+            refreshConnectedIds()
+            refreshDiscoveredList()
+
+            val acceptMsg = JSONObject().apply {
+                put("type", SyncProtocol.TYPE_PAIR_ACCEPT)
+                put("deviceId", prefs.deviceId)
+                put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+                put("deviceLabel", prefs.deviceLabel)
+                put("port", listenPort)
+                put("pairToken", token)
+                put("sentAt", now)
+            }
+            val resp = sendTcpRequest(req.host, req.port, acceptMsg)
+            if (resp != null && resp.optString("type") == SyncProtocol.TYPE_ACK) {
+                onEventMessage("Vinculado con \"${req.businessName}\". Sincronizando datos...", false)
+                pushSnapshotToPeer(newPeer, wantReply = true)
+            } else {
+                onEventMessage("No se pudo confirmar la vinculación con \"${req.businessName}\".", true)
+            }
+        }
+    }
+
+    fun unpairPeer(deviceId: String) {
+        val target = _state.value.pairedPeers.firstOrNull { it.deviceId == deviceId } ?: return
+        val remaining = _state.value.pairedPeers.filterNot { it.deviceId == deviceId }
+        prefs.savePairedPeers(remaining)
+        connectedMap.remove(deviceId)
+        _state.update {
+            it.copy(
+                pairedPeers = remaining,
+                connectedPeerIds = connectedMap.keys.toSet()
+            )
+        }
+        refreshDiscoveredList()
+        scope.launch {
+            if (target.lastHost.isNotBlank() && target.lastPort > 0) {
+                val msg = JSONObject().apply {
+                    put("type", SyncProtocol.TYPE_UNPAIR)
+                    put("deviceId", prefs.deviceId)
+                    put("pairToken", target.pairToken)
+                }
+                sendTcpRequest(target.lastHost, target.lastPort, msg)
+            }
+            onEventMessage("Dispositivo \"${target.businessName}\" desvinculado.", false)
+        }
+    }
+
+    fun syncNow() {
+        if (!_state.value.enabled || !_state.value.isRunning) {
+            onEventMessage("Activa la sincronización WiFi local primero.", true)
+            return
+        }
+        val peers = _state.value.pairedPeers
+        if (peers.isEmpty()) {
+            onEventMessage("Primero vincula otro dispositivo con el escáner WiFi.", false)
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(isSyncing = true, lastError = null) }
+            sendUdpBeacon()
+            var successCount = 0
+            peers.forEach { peer ->
+                if (pushSnapshotToPeer(peer, wantReply = true)) {
+                    successCount++
+                }
+            }
+            _state.update {
+                it.copy(
+                    isSyncing = false,
+                    lastSyncSummary = if (successCount > 0) {
+                        "Sincronizado con $successCount dispositivo(s)"
+                    } else {
+                        "Sin conexión con dispositivos vinculados"
+                    }
+                )
+            }
+            if (successCount > 0) {
+                onEventMessage("Datos sincronizados con $successCount dispositivo(s).", false)
+            } else {
+                onEventMessage("Ningún dispositivo vinculado respondió en este WiFi.", true)
+            }
+        }
+    }
+
+    /**
+     * Called when local Room data or business settings change.
+     * Debounces rapid writes and suppresses echoes immediately after applying remote merges.
+     */
+    fun notifyLocalDataChanged() {
+        if (!_state.value.enabled || !_state.value.isRunning) return
+        if (_state.value.pairedPeers.isEmpty()) return
+        if (System.currentTimeMillis() < isSuppressingLocalPushUntil) return
+
+        debouncedPushJob?.cancel()
+        debouncedPushJob = scope.launch {
+            delay(550L)
+            if (System.currentTimeMillis() < isSuppressingLocalPushUntil) return@launch
+            val peers = _state.value.pairedPeers
+            if (peers.isEmpty()) return@launch
+            peers.forEach { peer ->
+                pushSnapshotToPeer(peer, wantReply = false)
+            }
+        }
+    }
+
+    fun shutdown() {
+        stopInternal()
+        scope.cancel()
+    }
+
+    private fun startInternal() {
+        if (_state.value.isRunning) return
+        val localIp = findLocalIpv4Address()
+        val socket = openServerSocket()
+        if (socket == null) {
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    localIp = localIp,
+                    lastError = "No se pudo abrir el puerto local WiFi."
+                )
+            }
+            return
+        }
+        serverSocket = socket
+        listenPort = socket.localPort
+        _state.update {
+            it.copy(
+                isRunning = true,
+                localIp = localIp,
+                listenPort = listenPort,
+                lastError = null
+            )
+        }
+
+        acceptJob = scope.launch { runTcpServer(socket) }
+        udpListenJob = scope.launch { runUdpListener() }
+        registerNsdService()
+
+        beaconJob = scope.launch {
+            // Immediate discovery burst on startup so paired peers reconnect fast
+            repeat(3) {
+                if (!isActive) return@launch
+                sendUdpBeacon()
+                delay(1_200L)
+            }
+            while (isActive) {
+                sendUdpBeacon()
+                delay(10_000L)
+            }
+        }
+
+        reconnectJob = scope.launch {
+            delay(1_500L)
+            while (isActive) {
+                val peers = _state.value.pairedPeers
+                if (peers.isNotEmpty()) {
+                    _state.update { it.copy(localIp = findLocalIpv4Address()) }
+                    peers.forEach { peer ->
+                        val wasConnected = connectedMap.containsKey(peer.deviceId)
+                        val alive = pingPeer(peer)
+                        if (alive && !wasConnected) {
+                            // Auto-reconnected! Exchange full snapshot bidirectionally
+                            pushSnapshotToPeer(peer, wantReply = true)
+                        }
+                    }
+                    pruneConnectedPeers()
+                }
+                delay(8_000L)
+            }
+        }
+    }
+
+    private fun stopInternal() {
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = null
+        debouncedPushJob?.cancel()
+        debouncedPushJob = null
+        beaconJob?.cancel()
+        beaconJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+        acceptJob?.cancel()
+        acceptJob = null
+        udpListenJob?.cancel()
+        udpListenJob = null
+
+        stopNsdDiscovery()
+        unregisterNsdService()
+        releaseMulticastLock()
+
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        runCatching { udpSocket?.close() }
+        udpSocket = null
+        listenPort = 0
+        connectedMap.clear()
+        awaitingPairIds.clear()
+        discoveredMap.clear()
+
+        _state.update {
+            it.copy(
+                isRunning = false,
+                isScanning = false,
+                isSyncing = false,
+                listenPort = 0,
+                discoveredPeers = emptyList(),
+                connectedPeerIds = emptySet(),
+                awaitingApprovalDeviceIds = emptySet(),
+                pendingPairRequest = null
+            )
+        }
+    }
+
+    private fun openServerSocket(): ServerSocket? {
+        return runCatching {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(SyncProtocol.DEFAULT_TCP_PORT))
+            }
+        }.getOrElse {
+            runCatching {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(0))
+                }
+            }.getOrNull()
+        }
+    }
+
+    private suspend fun runTcpServer(server: ServerSocket) {
+        while (!server.isClosed) {
+            val client = runCatching { server.accept() }.getOrNull() ?: break
+            scope.launch { handleClientSocket(client) }
+        }
+    }
+
+    private suspend fun handleClientSocket(socket: Socket) {
+        socket.use { s ->
+            runCatching {
+                s.soTimeout = 15_000
+                val remoteIp = s.inetAddress?.hostAddress.orEmpty()
+                val reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))
+                val line = reader.readLine() ?: return@runCatching
+                if (line.length > SyncProtocol.MAX_MESSAGE_BYTES) return@runCatching
+                val msg = JSONObject(line)
+                val response = processIncomingMessage(msg, remoteIp)
+                val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8))
+                writer.write(response.toString())
+                writer.write("\n")
+                writer.flush()
+            }
+        }
+    }
+
+    private suspend fun processIncomingMessage(msg: JSONObject, remoteIp: String): JSONObject {
+        val type = msg.optString("type")
+        val senderId = msg.optString("deviceId").trim()
+        if (senderId.isBlank() || senderId == prefs.deviceId) {
+            return JSONObject().put("type", SyncProtocol.TYPE_ERROR)
+        }
+
+        return when (type) {
+            SyncProtocol.TYPE_PAIR_REQUEST -> {
+                val bName = msg.optString("businessName", "Mercadito").trim().ifBlank { "Mercadito" }
+                val dLabel = msg.optString("deviceLabel", "Dispositivo").trim().ifBlank { "Dispositivo" }
+                val port = msg.optInt("port", SyncProtocol.DEFAULT_TCP_PORT)
+                _state.update {
+                    it.copy(
+                        pendingPairRequest = PendingPairRequest(
+                            requestId = UUID.randomUUID().toString(),
+                            deviceId = senderId,
+                            businessName = bName,
+                            deviceLabel = dLabel,
+                            host = remoteIp,
+                            port = port
+                        )
+                    )
+                }
+                JSONObject().put("type", SyncProtocol.TYPE_ACK)
+            }
+
+            SyncProtocol.TYPE_PAIR_ACCEPT -> {
+                if (!awaitingPairIds.remove(senderId)) {
+                    return JSONObject().put("type", SyncProtocol.TYPE_ERROR)
+                }
+                val token = msg.optString("pairToken").trim()
+                if (token.length < 16) {
+                    return JSONObject().put("type", SyncProtocol.TYPE_ERROR)
+                }
+                val bName = msg.optString("businessName", "Mercadito").trim().ifBlank { "Mercadito" }
+                val dLabel = msg.optString("deviceLabel", "Dispositivo").trim().ifBlank { "Dispositivo" }
+                val port = msg.optInt("port", SyncProtocol.DEFAULT_TCP_PORT)
+                val now = System.currentTimeMillis()
+                val peer = PairedPeer(
+                    deviceId = senderId,
+                    businessName = bName,
+                    deviceLabel = dLabel,
+                    lastHost = remoteIp,
+                    lastPort = port,
+                    pairToken = token,
+                    pairedAt = now,
+                    lastSeenAt = now
+                )
+                upsertPairedPeer(peer)
+                connectedMap[senderId] = now
+                _state.update { it.copy(awaitingApprovalDeviceIds = awaitingPairIds.toSet()) }
+                refreshConnectedIds()
+                refreshDiscoveredList()
+                onEventMessage("¡Conectado con \"$bName\"! Sincronización automática activa.", false)
+                scope.launch { pushSnapshotToPeer(peer, wantReply = true) }
+                JSONObject().put("type", SyncProtocol.TYPE_ACK)
+            }
+
+            SyncProtocol.TYPE_PAIR_REJECT -> {
+                awaitingPairIds.remove(senderId)
+                val bName = msg.optString("businessName", "el otro dispositivo")
+                _state.update { it.copy(awaitingApprovalDeviceIds = awaitingPairIds.toSet()) }
+                onEventMessage("Solicitud rechazada por \"$bName\".", true)
+                JSONObject().put("type", SyncProtocol.TYPE_ACK)
+            }
+
+            SyncProtocol.TYPE_PING -> {
+                val peer = findVerifiedPeer(senderId, msg.optString("pairToken"))
+                    ?: return JSONObject().put("type", SyncProtocol.TYPE_ERROR)
+                val now = System.currentTimeMillis()
+                val bName = msg.optString("businessName", peer.businessName).ifBlank { peer.businessName }
+                val port = msg.optInt("port", peer.lastPort)
+                upsertPairedPeer(
+                    peer.copy(
+                        businessName = bName,
+                        lastHost = remoteIp.ifBlank { peer.lastHost },
+                        lastPort = port,
+                        lastSeenAt = now
+                    )
+                )
+                connectedMap[senderId] = now
+                refreshConnectedIds()
+                JSONObject()
+                    .put("type", SyncProtocol.TYPE_PONG)
+                    .put("deviceId", prefs.deviceId)
+                    .put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+                    .put("port", listenPort)
+            }
+
+            SyncProtocol.TYPE_UNPAIR -> {
+                val peer = findVerifiedPeer(senderId, msg.optString("pairToken"))
+                    ?: return JSONObject().put("type", SyncProtocol.TYPE_ERROR)
+                val remaining = _state.value.pairedPeers.filterNot { it.deviceId == senderId }
+                prefs.savePairedPeers(remaining)
+                connectedMap.remove(senderId)
+                _state.update {
+                    it.copy(
+                        pairedPeers = remaining,
+                        connectedPeerIds = connectedMap.keys.toSet()
+                    )
+                }
+                refreshDiscoveredList()
+                onEventMessage("\"${peer.businessName}\" cerró la vinculación WiFi.", false)
+                JSONObject().put("type", SyncProtocol.TYPE_ACK)
+            }
+
+            SyncProtocol.TYPE_SNAPSHOT -> {
+                val peer = findVerifiedPeer(senderId, msg.optString("pairToken"))
+                    ?: return JSONObject().put("type", SyncProtocol.TYPE_ERROR)
+                val payloadJson = msg.optString("payloadJson")
+                val remoteBizUpdated = msg.optLong("businessUpdatedAt", 0L)
+                val wantReply = msg.optBoolean("wantReply", false)
+                val now = System.currentTimeMillis()
+                val bName = msg.optString("businessName", peer.businessName).ifBlank { peer.businessName }
+                val port = msg.optInt("port", peer.lastPort)
+
+                connectedMap[senderId] = now
+                refreshConnectedIds()
+
+                if (payloadJson.isNotBlank()) {
+                    _state.update { it.copy(isSyncing = true) }
+                    val applied = runCatching {
+                        isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
+                        snapshotApplier(payloadJson, remoteBizUpdated)
+                    }.getOrDefault(false)
+                    if (applied) {
+                        isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
+                    }
+                    upsertPairedPeer(
+                        peer.copy(
+                            businessName = bName,
+                            lastHost = remoteIp.ifBlank { peer.lastHost },
+                            lastPort = port,
+                            lastSeenAt = now,
+                            lastSyncedAt = now
+                        )
+                    )
+                    _state.update {
+                        it.copy(
+                            isSyncing = false,
+                            lastSyncAt = now,
+                            lastSyncSummary = "Sincronizado con $bName"
+                        )
+                    }
+                    if (wantReply) {
+                        val (myJson, myBizUpdated) = snapshotBuilder()
+                        return JSONObject()
+                            .put("type", SyncProtocol.TYPE_SNAPSHOT)
+                            .put("deviceId", prefs.deviceId)
+                            .put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+                            .put("port", listenPort)
+                            .put("pairToken", peer.pairToken)
+                            .put("businessUpdatedAt", myBizUpdated)
+                            .put("payloadJson", myJson)
+                    }
+                }
+                JSONObject().put("type", SyncProtocol.TYPE_ACK)
+            }
+
+            else -> JSONObject().put("type", SyncProtocol.TYPE_ERROR)
+        }
+    }
+
+    private suspend fun pingPeer(peer: PairedPeer): Boolean {
+        if (peer.lastHost.isBlank() || peer.lastPort <= 0) return false
+        val msg = JSONObject().apply {
+            put("type", SyncProtocol.TYPE_PING)
+            put("deviceId", prefs.deviceId)
+            put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+            put("port", listenPort)
+            put("pairToken", peer.pairToken)
+        }
+        val resp = sendTcpRequest(peer.lastHost, peer.lastPort, msg, connectTimeoutMs = 2_500)
+        return if (resp != null && resp.optString("type") == SyncProtocol.TYPE_PONG) {
+            val now = System.currentTimeMillis()
+            connectedMap[peer.deviceId] = now
+            refreshConnectedIds()
+            val updatedName = resp.optString("businessName", peer.businessName).ifBlank { peer.businessName }
+            upsertPairedPeer(peer.copy(businessName = updatedName, lastSeenAt = now))
+            true
+        } else {
+            false
+        }
+    }
+
+    private suspend fun pushSnapshotToPeer(peer: PairedPeer, wantReply: Boolean): Boolean {
+        if (peer.lastHost.isBlank() || peer.lastPort <= 0) return false
+        return runCatching {
+            val (myJson, myBizUpdated) = snapshotBuilder()
+            val msg = JSONObject().apply {
+                put("type", SyncProtocol.TYPE_SNAPSHOT)
+                put("deviceId", prefs.deviceId)
+                put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+                put("port", listenPort)
+                put("pairToken", peer.pairToken)
+                put("businessUpdatedAt", myBizUpdated)
+                put("wantReply", wantReply)
+                put("payloadJson", myJson)
+            }
+            val resp = sendTcpRequest(peer.lastHost, peer.lastPort, msg, connectTimeoutMs = 4_000, readTimeoutMs = 15_000)
+                ?: return@runCatching false
+
+            val now = System.currentTimeMillis()
+            connectedMap[peer.deviceId] = now
+            refreshConnectedIds()
+
+            if (resp.optString("type") == SyncProtocol.TYPE_SNAPSHOT) {
+                val remoteJson = resp.optString("payloadJson")
+                val remoteBizUpdated = resp.optLong("businessUpdatedAt", 0L)
+                if (remoteJson.isNotBlank()) {
+                    isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
+                    snapshotApplier(remoteJson, remoteBizUpdated)
+                    isSuppressingLocalPushUntil = System.currentTimeMillis() + 1_800L
+                }
+            } else if (resp.optString("type") != SyncProtocol.TYPE_ACK) {
+                return@runCatching false
+            }
+
+            upsertPairedPeer(peer.copy(lastSeenAt = now, lastSyncedAt = now))
+            _state.update {
+                it.copy(
+                    lastSyncAt = now,
+                    lastSyncSummary = "Sincronizado con ${peer.businessName}"
+                )
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun sendTcpRequest(
+        host: String,
+        port: Int,
+        payload: JSONObject,
+        connectTimeoutMs: Int = 3_500,
+        readTimeoutMs: Int = 10_000
+    ): JSONObject? {
+        return runCatching {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                socket.soTimeout = readTimeoutMs
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
+                writer.write(payload.toString())
+                writer.write("\n")
+                writer.flush()
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+                val line = reader.readLine() ?: return@use null
+                if (line.length > SyncProtocol.MAX_MESSAGE_BYTES) return@use null
+                JSONObject(line)
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun runUdpListener() {
+        val socket = runCatching {
+            DatagramSocket(null).apply {
+                reuseAddress = true
+                broadcast = true
+                bind(InetSocketAddress(SyncProtocol.UDP_DISCOVERY_PORT))
+            }
+        }.getOrNull() ?: return
+        udpSocket = socket
+        val buffer = ByteArray(2048)
+        while (!socket.isClosed) {
+            runCatching {
+                val packet = DatagramPacket(buffer, buffer.size)
+                socket.receive(packet)
+                val senderIp = packet.address?.hostAddress.orEmpty()
+                val raw = String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
+                val obj = JSONObject(raw)
+                if (obj.optString("type") == SyncProtocol.TYPE_BEACON) {
+                    handleDiscoveredPeer(
+                        deviceId = obj.optString("deviceId").trim(),
+                        businessName = obj.optString("businessName", "Mercadito").trim(),
+                        deviceLabel = obj.optString("deviceLabel", "Dispositivo").trim(),
+                        host = senderIp,
+                        port = obj.optInt("port", SyncProtocol.DEFAULT_TCP_PORT)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun sendUdpBeacon() {
+        if (listenPort <= 0) return
+        val message = JSONObject().apply {
+            put("type", SyncProtocol.TYPE_BEACON)
+            put("deviceId", prefs.deviceId)
+            put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
+            put("deviceLabel", prefs.deviceLabel)
+            put("port", listenPort)
+        }.toString().toByteArray(StandardCharsets.UTF_8)
+
+        runCatching {
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                val targets = collectBroadcastAddresses()
+                targets.forEach { address ->
+                    runCatching {
+                        socket.send(
+                            DatagramPacket(message, message.size, address, SyncProtocol.UDP_DISCOVERY_PORT)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectBroadcastAddresses(): List<InetAddress> {
+        val results = mutableSetOf<InetAddress>()
+        runCatching { results.add(InetAddress.getByName("255.255.255.255")) }
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            for (nif in Collections.list(interfaces)) {
+                if (nif.isLoopback || !nif.isUp) continue
+                nif.interfaceAddresses.forEach { ia ->
+                    ia.broadcast?.let { b -> results.add(b) }
+                }
+            }
+        }
+        return results.toList()
+    }
+
+    private fun findLocalIpv4Address(): String {
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching ""
+            val candidates = mutableListOf<String>()
+            for (nif in Collections.list(interfaces)) {
+                if (nif.isLoopback || !nif.isUp) continue
+                val addrs = Collections.list(nif.inetAddresses)
+                for (addr in addrs) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress.orEmpty()
+                        if (nif.name.contains("wlan", ignoreCase = true) ||
+                            nif.name.contains("ap", ignoreCase = true)
+                        ) {
+                            return ip
+                        }
+                        candidates.add(ip)
+                    }
+                }
+            }
+            candidates.firstOrNull().orEmpty()
+        }.getOrDefault("")
+    }
+
+    private fun registerNsdService() {
+        val manager = nsdManager ?: return
+        if (listenPort <= 0) return
+        val safeBiz = businessNameProvider()
+            .replace(Regex("[^A-Za-z0-9 ]"), "")
+            .trim()
+            .take(18)
+            .ifBlank { "Mercadito" }
+        val shortId = prefs.deviceId.take(6)
+        val info = NsdServiceInfo().apply {
+            serviceName = "Mercadito-$safeBiz-$shortId"
+            serviceType = SyncProtocol.SERVICE_TYPE
+            port = listenPort
+            runCatching {
+                setAttribute("id", prefs.deviceId)
+                setAttribute("biz", businessNameProvider().take(40))
+                setAttribute("dev", prefs.deviceLabel.take(32))
+            }
+        }
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+        }
+        registrationListener = listener
+        runCatching {
+            manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+        }
+    }
+
+    private fun unregisterNsdService() {
+        val manager = nsdManager ?: return
+        val listener = registrationListener ?: return
+        registrationListener = null
+        runCatching { manager.unregisterService(listener) }
+    }
+
+    private fun startNsdDiscovery() {
+        val manager = nsdManager ?: return
+        stopNsdDiscovery()
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            override fun onDiscoveryStarted(serviceType: String) = Unit
+            override fun onDiscoveryStopped(serviceType: String) = Unit
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                val name = serviceInfo.serviceName.orEmpty()
+                if (!name.startsWith("Mercadito-")) return
+                if (!resolvingServices.add(name)) return
+                @Suppress("DEPRECATION")
+                runCatching {
+                    manager.resolveService(
+                        serviceInfo,
+                        object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                                resolvingServices.remove(name)
+                            }
+
+                            override fun onServiceResolved(info: NsdServiceInfo) {
+                                resolvingServices.remove(name)
+                                val host = info.host?.hostAddress.orEmpty()
+                                val port = info.port
+                                val attrs = info.attributes
+                                val idBytes = attrs?.get("id")
+                                val bizBytes = attrs?.get("biz")
+                                val devBytes = attrs?.get("dev")
+                                val resolvedId = idBytes?.let { String(it, StandardCharsets.UTF_8) }
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: name
+                                val resolvedBiz = bizBytes?.let { String(it, StandardCharsets.UTF_8) }
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: name.removePrefix("Mercadito-").substringBeforeLast("-")
+                                val resolvedDev = devBytes?.let { String(it, StandardCharsets.UTF_8) }
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: "Dispositivo Mercadito"
+
+                                handleDiscoveredPeer(
+                                    deviceId = resolvedId,
+                                    businessName = resolvedBiz,
+                                    deviceLabel = resolvedDev,
+                                    host = host,
+                                    port = port
+                                )
+                            }
+                        }
+                    )
+                }.onFailure {
+                    resolvingServices.remove(name)
+                }
+            }
+        }
+        discoveryListener = listener
+        runCatching {
+            manager.discoverServices(SyncProtocol.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        }
+    }
+
+    private fun stopNsdDiscovery() {
+        val manager = nsdManager ?: return
+        val listener = discoveryListener ?: return
+        discoveryListener = null
+        resolvingServices.clear()
+        runCatching { manager.stopServiceDiscovery(listener) }
+    }
+
+    private fun acquireMulticastLock() {
+        runCatching {
+            if (multicastLock == null) {
+                multicastLock = wifiManager?.createMulticastLock("mercadito_lan_sync")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        }
+    }
+
+    private fun handleDiscoveredPeer(
+        deviceId: String,
+        businessName: String,
+        deviceLabel: String,
+        host: String,
+        port: Int
+    ) {
+        if (deviceId.isBlank() || deviceId == prefs.deviceId || host.isBlank() || port <= 0) return
+        val now = System.currentTimeMillis()
+        val pairedList = _state.value.pairedPeers
+        val existingPaired = pairedList.firstOrNull { it.deviceId == deviceId }
+        if (existingPaired != null) {
+            val ipChanged = existingPaired.lastHost != host || existingPaired.lastPort != port
+            upsertPairedPeer(
+                existingPaired.copy(
+                    businessName = businessName.ifBlank { existingPaired.businessName },
+                    deviceLabel = deviceLabel.ifBlank { existingPaired.deviceLabel },
+                    lastHost = host,
+                    lastPort = port,
+                    lastSeenAt = now
+                )
+            )
+            if (ipChanged || !connectedMap.containsKey(deviceId)) {
+                scope.launch {
+                    val refreshed = _state.value.pairedPeers.firstOrNull { it.deviceId == deviceId }
+                    if (refreshed != null && pingPeer(refreshed)) {
+                        pushSnapshotToPeer(refreshed, wantReply = true)
+                    }
+                }
+            }
+        }
+
+        discoveredMap[deviceId] = DiscoveredPeer(
+            deviceId = deviceId,
+            businessName = businessName.ifBlank { "Mercadito" },
+            deviceLabel = deviceLabel.ifBlank { "Dispositivo" },
+            host = host,
+            port = port,
+            lastSeenAt = now,
+            isPaired = existingPaired != null
+        )
+        refreshDiscoveredList()
+    }
+
+    private fun pruneStalePeers() {
+        val cutoff = System.currentTimeMillis() - 20_000L
+        discoveredMap.entries.removeIf { it.value.lastSeenAt < cutoff }
+        refreshDiscoveredList()
+    }
+
+    private fun pruneConnectedPeers() {
+        val cutoff = System.currentTimeMillis() - 22_000L
+        connectedMap.entries.removeIf { it.value < cutoff }
+        refreshConnectedIds()
+    }
+
+    private fun refreshDiscoveredList() {
+        val pairedIds = _state.value.pairedPeers.map { it.deviceId }.toSet()
+        val sorted = discoveredMap.values
+            .map { it.copy(isPaired = it.deviceId in pairedIds) }
+            .sortedWith(compareByDescending<DiscoveredPeer> { it.isPaired }.thenBy { it.businessName.lowercase() })
+        _state.update { it.copy(discoveredPeers = sorted) }
+    }
+
+    private fun refreshConnectedIds() {
+        _state.update { it.copy(connectedPeerIds = connectedMap.keys.toSet()) }
+    }
+
+    private fun upsertPairedPeer(peer: PairedPeer) {
+        val current = _state.value.pairedPeers.toMutableList()
+        val idx = current.indexOfFirst { it.deviceId == peer.deviceId }
+        if (idx >= 0) {
+            current[idx] = peer
+        } else {
+            current.add(peer)
+        }
+        prefs.savePairedPeers(current)
+        _state.update { it.copy(pairedPeers = current) }
+    }
+
+    private fun findVerifiedPeer(deviceId: String, token: String): PairedPeer? {
+        if (token.isBlank()) return null
+        val peer = _state.value.pairedPeers.firstOrNull { it.deviceId == deviceId } ?: return null
+        val match = MessageDigest.isEqual(
+            peer.pairToken.toByteArray(StandardCharsets.UTF_8),
+            token.toByteArray(StandardCharsets.UTF_8)
+        )
+        return if (match) peer else null
+    }
+
+    private fun generateToken(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+}

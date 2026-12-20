@@ -56,15 +56,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.MarketCatalog
 import com.example.data.ThemeMode
+import com.example.sync.DiscoveredPeer
+import com.example.sync.SyncUiState
 import com.example.ui.MercaditoUiState
+import com.example.ui.components.LicenseStatusCard
+import com.example.ui.components.LocalWifiSyncCard
 import com.example.ui.components.MarketCard
 import com.example.ui.theme.MercaditoTokens
 
 @Composable
 fun SettingsScreen(
     state: MercaditoUiState,
+    syncState: SyncUiState,
+    nowMillis: Long,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectCurrency: (String) -> Unit,
+    onToggleWifiSync: (Boolean) -> Unit,
+    onStartWifiScan: () -> Unit,
+    onStopWifiScan: () -> Unit,
+    onRequestPair: (DiscoveredPeer) -> Unit,
+    onUnpairPeer: (String) -> Unit,
+    onSyncNow: () -> Unit,
     onSaveBackup: () -> Unit,
     onShareBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -140,7 +152,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Apariencia, moneda y copias de seguridad locales",
+                        text = "Licencia, sincronización WiFi local, apariencia y copias de seguridad",
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.mutedText
                     )
@@ -158,6 +170,10 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
+                            LicenseStatusCard(
+                                settings = state.settings,
+                                nowMillis = nowMillis
+                            )
                             AppearanceAndCurrencyCard(
                                 currentTheme = state.settings.themeMode,
                                 currentCurrency = state.settings.currencySymbol,
@@ -170,6 +186,16 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
+                            LocalWifiSyncCard(
+                                syncState = syncState,
+                                businessName = state.settings.businessName,
+                                onToggleEnabled = onToggleWifiSync,
+                                onStartScan = onStartWifiScan,
+                                onStopScan = onStopWifiScan,
+                                onRequestPair = onRequestPair,
+                                onUnpair = onUnpairPeer,
+                                onSyncNow = onSyncNow
+                            )
                             BackupRestoreCard(
                                 productCount = state.overview.productCount,
                                 categoryCount = state.categoryNames.size,
@@ -186,6 +212,24 @@ fun SettingsScreen(
                     }
                 }
             } else {
+                item {
+                    LicenseStatusCard(
+                        settings = state.settings,
+                        nowMillis = nowMillis
+                    )
+                }
+                item {
+                    LocalWifiSyncCard(
+                        syncState = syncState,
+                        businessName = state.settings.businessName,
+                        onToggleEnabled = onToggleWifiSync,
+                        onStartScan = onStartWifiScan,
+                        onStopScan = onStopWifiScan,
+                        onRequestPair = onRequestPair,
+                        onUnpair = onUnpairPeer,
+                        onSyncNow = onSyncNow
+                    )
+                }
                 item {
                     AppearanceAndCurrencyCard(
                         currentTheme = state.settings.themeMode,
@@ -493,7 +537,7 @@ private fun PrivacyInfoCard() {
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 2.0.",
+                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 3.0.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                 )
