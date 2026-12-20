@@ -6,11 +6,11 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.Egg
-import androidx.compose.material.icons.rounded.Fastfood
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalBar
 import androidx.compose.material.icons.rounded.LocalGroceryStore
 import androidx.compose.material.icons.rounded.SetMeal
+import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import java.text.NumberFormat
@@ -134,6 +134,6 @@ fun categoryVisual(category: String): CategoryVisual {
         "Bebidas" -> CategoryVisual(Icons.Rounded.LocalBar, Color(0xFF0E7490))
         "Limpieza" -> CategoryVisual(Icons.Rounded.CleaningServices, Color(0xFF3B5998))
         "Otros" -> CategoryVisual(Icons.Rounded.Category, Color(0xFF52647D))
-        else -> CategoryVisual(Icons.Rounded.Fastfood, Color(0xFF0F2C59))
+        else -> CategoryVisual(Icons.Rounded.ShoppingCart, Color(0xFF0F2C59))
     }
 }
