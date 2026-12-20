@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,16 +19,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -35,12 +42,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.PaymentMethod
-import com.example.ui.theme.MercaditoTokens
 import com.example.util.FormatUtils
 
 /**
- * Compact payment method selector + bidirectional cash/transfer split + cash tendered & change calculator.
- * Designed to sit right above the COBRAR VENTA button in both wide POS and mobile checkout sheets.
+ * Compact, collapsible payment method selector defaulting to Efectivo (CASH).
+ * Only reveals Efectivo / Transferencia / Mixto options when the user taps the selector button.
+ * Adapts automatically for narrow landscape POS ticket panes so labels and inputs never clip.
  */
 @Composable
 fun PaymentControlsPanel(
@@ -49,13 +56,21 @@ fun PaymentControlsPanel(
     paymentMethod: PaymentMethod,
     splitCashInput: String,
     splitTransferInput: String,
-    cashTenderedInput: String,
     onSelectMethod: (PaymentMethod) -> Unit,
     onCashSplitChanged: (String) -> Unit,
     onTransferSplitChanged: (String) -> Unit,
-    onTenderedChanged: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var expanded by remember { mutableStateOf(paymentMethod != PaymentMethod.CASH) }
+
+    LaunchedEffect(total, paymentMethod) {
+        if (total <= 0.0 && paymentMethod == PaymentMethod.CASH) {
+            expanded = false
+        } else if (paymentMethod != PaymentMethod.CASH) {
+            expanded = true
+        }
+    }
+
     val parsedTransfer = splitTransferInput.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     val parsedCash = splitCashInput.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 
@@ -69,185 +84,264 @@ fun PaymentControlsPanel(
     }
     val effectiveTransfer = (total - effectiveCash).coerceAtLeast(0.0)
 
-    val tendered = cashTenderedInput.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
-    val showTenderedRow = paymentMethod != PaymentMethod.TRANSFER || effectiveCash > 0.004
-    val changeDue = if (tendered != null) tendered - effectiveCash else null
+    val methodIcon = when (paymentMethod) {
+        PaymentMethod.CASH -> Icons.Outlined.Payments
+        PaymentMethod.TRANSFER -> Icons.Outlined.AccountBalance
+        PaymentMethod.MIXED -> Icons.Outlined.SwapHoriz
+    }
+    val methodSummary = when (paymentMethod) {
+        PaymentMethod.CASH -> "Pago: Efectivo"
+        PaymentMethod.TRANSFER -> if (effectiveCash > 0.004) {
+            "Pago: Mixto (T/E)"
+        } else {
+            "Pago: Transferencia"
+        }
+        PaymentMethod.MIXED -> "Pago: Mixto"
+    }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val isNarrow = maxWidth < 270.dp
+
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = "Forma de pago",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // Selector: Efectivo / Transferencia / Mixto
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Always-compact trigger button (defaults to Efectivo; tap to choose Efectivo / Transferencia / Mixto)
+            Surface(
+                onClick = { expanded = !expanded },
+                shape = RoundedCornerShape(12.dp),
+                color = if (paymentMethod == PaymentMethod.CASH && !expanded) {
+                    MaterialTheme.colorScheme.surface
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (paymentMethod == PaymentMethod.CASH && !expanded) {
+                        MaterialTheme.colorScheme.outlineVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("payment_method_toggle_button")
             ) {
-                PaymentMethodButton(
-                    label = "Efectivo",
-                    icon = Icons.Outlined.Payments,
-                    selected = paymentMethod == PaymentMethod.CASH,
-                    onClick = { onSelectMethod(PaymentMethod.CASH) },
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("pay_method_cash")
-                )
-                PaymentMethodButton(
-                    label = "Transf.",
-                    icon = Icons.Outlined.AccountBalance,
-                    selected = paymentMethod == PaymentMethod.TRANSFER,
-                    onClick = { onSelectMethod(PaymentMethod.TRANSFER) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("pay_method_transfer")
-                )
-                PaymentMethodButton(
-                    label = "Mixto",
-                    icon = Icons.Outlined.SwapHoriz,
-                    selected = paymentMethod == PaymentMethod.MIXED,
-                    onClick = { onSelectMethod(PaymentMethod.MIXED) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("pay_method_mixed")
-                )
-            }
-
-            // Bidirectional split inputs when Transferencia or Mixto is active
-            AnimatedVisibility(visible = paymentMethod == PaymentMethod.TRANSFER || paymentMethod == PaymentMethod.MIXED) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        OutlinedTextField(
-                            value = splitTransferInput,
-                            onValueChange = onTransferSplitChanged,
-                            label = { Text("Transferencia ($currencySymbol)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            placeholder = { Text(formatShortNum(effectiveTransfer)) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("split_transfer_input")
+                        Icon(
+                            imageVector = methodIcon,
+                            contentDescription = methodSummary,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
-                        OutlinedTextField(
-                            value = splitCashInput,
-                            onValueChange = onCashSplitChanged,
-                            label = { Text("Efectivo ($currencySymbol)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            placeholder = { Text(formatShortNum(effectiveCash)) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("split_cash_input")
+                        Text(
+                            text = methodSummary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        if (!isNarrow) {
                             Text(
-                                text = "Transf: ${FormatUtils.currency(effectiveTransfer, currencySymbol)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                            Text(
-                                text = "Efect: ${FormatUtils.currency(effectiveCash, currencySymbol)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                text = if (expanded) "Ocultar" else "Cambiar",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
                             )
                         }
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Ocultar formas de pago" else "Cambiar forma de pago",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
 
-            // Cash tendered (billete) + live Change (cambio) calculation
-            AnimatedVisibility(visible = showTenderedRow && total > 0.0) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = cashTenderedInput,
-                        onValueChange = onTenderedChanged,
-                        label = {
-                            Text(
-                                if (paymentMethod == PaymentMethod.MIXED || effectiveCash < total - 0.01) {
-                                    "Billete / recibido efectivo ($currencySymbol)"
-                                } else {
-                                    "¿Con cuánto paga el cliente? ($currencySymbol)"
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        placeholder = { Text("Ej. ${formatShortNum(effectiveCash)}") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(10.dp),
+            // Expandable selector: Efectivo / Transferencia / Mixto
+            AnimatedVisibility(visible = expanded) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("cash_tendered_input")
-                    )
-
-                    if (changeDue != null) {
-                        val isShort = changeDue < -0.004
-                        val positiveColor = MercaditoTokens.colors.positive
-                        val bg = if (isShort) {
-                            MaterialTheme.colorScheme.errorContainer
-                        } else {
-                            positiveColor.copy(alpha = 0.14f)
-                        }
-                        val fg = if (isShort) {
-                            MaterialTheme.colorScheme.onErrorContainer
-                        } else {
-                            positiveColor
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = bg,
-                            border = BorderStroke(1.dp, fg.copy(alpha = 0.35f))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
+                            PaymentMethodButton(
+                                label = "Efectivo",
+                                icon = Icons.Outlined.Payments,
+                                selected = paymentMethod == PaymentMethod.CASH,
+                                stacked = isNarrow,
+                                onClick = { onSelectMethod(PaymentMethod.CASH) },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (isShort) "Falta por cobrar:" else "Cambio a devolver:",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = fg
-                                )
-                                Text(
-                                    text = FormatUtils.currency(kotlin.math.abs(changeDue), currencySymbol),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = fg
-                                )
+                                    .weight(1f)
+                                    .testTag("pay_method_cash")
+                            )
+                            PaymentMethodButton(
+                                label = "Transf.",
+                                icon = Icons.Outlined.AccountBalance,
+                                selected = paymentMethod == PaymentMethod.TRANSFER,
+                                stacked = isNarrow,
+                                onClick = { onSelectMethod(PaymentMethod.TRANSFER) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("pay_method_transfer")
+                            )
+                            PaymentMethodButton(
+                                label = "Mixto",
+                                icon = Icons.Outlined.SwapHoriz,
+                                selected = paymentMethod == PaymentMethod.MIXED,
+                                stacked = isNarrow,
+                                onClick = { onSelectMethod(PaymentMethod.MIXED) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("pay_method_mixed")
+                            )
+                        }
+
+                        // Bidirectional split inputs when Transferencia or Mixto is active
+                        AnimatedVisibility(visible = paymentMethod == PaymentMethod.TRANSFER || paymentMethod == PaymentMethod.MIXED) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isNarrow) {
+                                    // Stack vertically in narrow landscape ticket panes so digits and labels stay fully readable
+                                    OutlinedTextField(
+                                        value = splitTransferInput,
+                                        onValueChange = onTransferSplitChanged,
+                                        label = { Text("Transferencia ($currencySymbol)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        placeholder = { Text(formatShortNum(effectiveTransfer)) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("split_transfer_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = splitCashInput,
+                                        onValueChange = onCashSplitChanged,
+                                        label = { Text("Efectivo ($currencySymbol)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        placeholder = { Text(formatShortNum(effectiveCash)) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("split_cash_input")
+                                    )
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = splitTransferInput,
+                                            onValueChange = onTransferSplitChanged,
+                                            label = { Text("Transf. ($currencySymbol)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            placeholder = { Text(formatShortNum(effectiveTransfer)) },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("split_transfer_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = splitCashInput,
+                                            onValueChange = onCashSplitChanged,
+                                            label = { Text("Efectivo ($currencySymbol)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            placeholder = { Text(formatShortNum(effectiveCash)) },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("split_cash_input")
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                                ) {
+                                    if (isNarrow) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "Transf: ${FormatUtils.currency(effectiveTransfer, currencySymbol)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Efect: ${FormatUtils.currency(effectiveCash, currencySymbol)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Transf: ${FormatUtils.currency(effectiveTransfer, currencySymbol)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Efect: ${FormatUtils.currency(effectiveCash, currencySymbol)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -262,6 +356,7 @@ private fun PaymentMethodButton(
     label: String,
     icon: ImageVector,
     selected: Boolean,
+    stacked: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -277,28 +372,53 @@ private fun PaymentMethodButton(
         color = container,
         border = BorderStroke(1.dp, border)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = content,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        if (stacked) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = content,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = content,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = content,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

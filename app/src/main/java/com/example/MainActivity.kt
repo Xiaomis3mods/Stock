@@ -253,6 +253,7 @@ private fun MercaditoApp(
     val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val directSyncState by viewModel.directSyncState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val busyLabel by viewModel.busyLabel.collectAsStateWithLifecycle()
 
@@ -754,6 +755,7 @@ private fun MercaditoApp(
                                     0 -> SettingsScreen(
                                         state = state,
                                         syncState = syncState,
+                                        directSyncState = directSyncState,
                                         nowMillis = nowMillis,
                                         onSelectTheme = viewModel::setThemeMode,
                                         onSelectCurrency = viewModel::setCurrency,
@@ -764,6 +766,13 @@ private fun MercaditoApp(
                                         onConnectByIp = viewModel::connectWifiByIp,
                                         onUnpairPeer = viewModel::unpairPeer,
                                         onSyncNow = viewModel::syncNow,
+                                        onStartHotspot = viewModel::startHotspotSync,
+                                        onStopHotspot = viewModel::stopHotspotSync,
+                                        onStartP2pDiscovery = viewModel::startWifiDirectDiscovery,
+                                        onStopP2pDiscovery = viewModel::stopWifiDirectDiscovery,
+                                        onCreateP2pGroup = viewModel::createWifiDirectGroup,
+                                        onConnectP2pPeer = viewModel::connectWifiDirectPeer,
+                                        onDisconnectP2p = viewModel::disconnectWifiDirect,
                                         onSaveBackup = viewModel::prepareBackupForSave,
                                         onShareBackup = viewModel::prepareBackupForShare,
                                         onImportBackup = {

@@ -226,6 +226,48 @@ class LocalWifiSyncManager(
         }
     }
 
+    fun refreshLocalIp() {
+        val ip = findLocalIpv4Address()
+        _state.update { it.copy(localIp = ip) }
+    }
+
+    /**
+     * Triggered when a direct Hotspot or Wi-Fi Direct (P2P) link is established.
+     * Immediately refreshes the local IP and discovers/reconnects the peer over the direct subnet.
+     */
+    fun onDirectLinkEstablished(peerOrHostIp: String, isHost: Boolean) {
+        if (!_state.value.enabled) return
+        if (!_state.value.isRunning) {
+            startInternal()
+        }
+        scope.launch {
+            val localIps = collectLocalLanIpv4Addresses()
+            val displayIp = localIps.firstOrNull().orEmpty().ifBlank { peerOrHostIp }
+            _state.update { it.copy(localIp = displayIp, lastError = null) }
+            registerNsdService()
+            sendUdpBeacon()
+
+            if (!isHost && peerOrHostIp.isNotBlank()) {
+                var probe = probeTcpHost(peerOrHostIp, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 2_500)
+                if (probe == null) {
+                    delay(1_500L)
+                    probe = probeTcpHost(peerOrHostIp, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 2_500)
+                }
+                if (probe != null) {
+                    val existing = _state.value.pairedPeers.firstOrNull { it.deviceId == probe.deviceId }
+                    if (existing != null) {
+                        pushSnapshotToPeer(existing.copy(lastHost = probe.host, lastPort = probe.port), wantReply = true)
+                    } else {
+                        onEventMessage("Anfitrión directo detectado (${probe.businessName}). Pulsa 'Conectar' para vincular.", false)
+                    }
+                }
+            } else {
+                val sweepIps = (localIps + listOfNotNull(peerOrHostIp.takeIf { it.isNotBlank() })).distinct()
+                performTcpSubnetSweep(sweepIps)
+            }
+        }
+    }
+
     fun stopSmartScan() {
         scanTimeoutJob?.cancel()
         scanTimeoutJob = null
@@ -931,8 +973,8 @@ class LocalWifiSyncManager(
             .toMutableList()
 
         if (prefixes.isEmpty()) {
-            // Fallback common mobile hotspot subnets in case Android hides the interface name
-            prefixes.addAll(listOf("192.168.43.", "192.168.137.", "172.20.10.", "192.168.1.", "192.168.0."))
+            // Fallback common mobile hotspot and Wi-Fi Direct subnets in case Android hides the interface name
+            prefixes.addAll(listOf("192.168.49.", "192.168.43.", "192.168.137.", "172.20.10.", "192.168.1.", "192.168.0."))
         }
 
         val candidates = buildList {
@@ -1005,7 +1047,7 @@ class LocalWifiSyncManager(
             val prioritized = mutableListOf<String>()
             val others = mutableListOf<String>()
             val blockedPrefixes = listOf("rmnet", "ccmni", "pdp", "wwan", "tun", "ppp", "dummy", "lo", "clat", "v4-rmnet")
-            val preferredKeywords = listOf("wlan", "swlan", "softap", "ap", "wifi", "rndis", "eth", "usb")
+            val preferredKeywords = listOf("p2p", "wlan", "swlan", "softap", "ap", "wifi", "rndis", "eth", "usb")
 
             for (nif in Collections.list(interfaces)) {
                 if (nif.isLoopback || !nif.isUp) continue

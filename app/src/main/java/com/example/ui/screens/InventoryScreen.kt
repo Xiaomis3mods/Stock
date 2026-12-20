@@ -296,28 +296,29 @@ private fun ProductCard(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(visual.tint.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = visual.tint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier.size(56.dp)
                 ) {
-                    com.example.ui.components.ProductPhotoOrFallback(
-                        fileName = product.imageFileName,
-                        imageUpdatedAt = product.imageUpdatedAt,
-                        contentDescription = product.name,
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        fallback = {
-                            Icon(
-                                imageVector = visual.icon,
-                                contentDescription = product.category,
-                                tint = visual.tint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        com.example.ui.components.ProductPhotoOrFallback(
+                            fileName = product.imageFileName,
+                            imageUpdatedAt = product.imageUpdatedAt,
+                            contentDescription = product.name,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                            fallback = {
+                                Icon(
+                                    imageVector = visual.icon,
+                                    contentDescription = product.category,
+                                    tint = visual.tint,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        )
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -358,15 +359,26 @@ private fun ProductCard(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp)
                     .padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PriceMeta(label = "Costo", value = FormatUtils.currency(product.costPrice, currencySymbol), color = ext.mutedText)
-                PriceMeta(label = "Venta", value = FormatUtils.currency(product.salePrice, currencySymbol), color = MaterialTheme.colorScheme.onSurface)
                 PriceMeta(
-                    label = "Ganancia",
-                    value = "${FormatUtils.currency(product.unitProfit, currencySymbol)} (${FormatUtils.percent(product.marginPercent)})",
-                    color = if (product.unitProfit >= 0) ext.positive else ext.merma
+                    label = "Costo",
+                    value = FormatUtils.currency(product.costPrice, currencySymbol),
+                    color = ext.mutedText,
+                    modifier = Modifier.weight(1f)
+                )
+                PriceMeta(
+                    label = "Venta",
+                    value = FormatUtils.currency(product.salePrice, currencySymbol),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                PriceMeta(
+                    label = "Gan. (${FormatUtils.percent(product.marginPercent)})",
+                    value = FormatUtils.currency(product.unitProfit, currencySymbol),
+                    color = if (product.unitProfit >= 0) ext.positive else ext.merma,
+                    modifier = Modifier.weight(1f)
                 )
             }
 
@@ -461,9 +473,27 @@ private fun ProductCard(
 }
 
 @Composable
-private fun PriceMeta(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MercaditoTokens.colors.mutedText)
-        Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.SemiBold)
+private fun PriceMeta(
+    label: String,
+    value: String,
+    color: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MercaditoTokens.colors.mutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.labelLarge,
+            color = color,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

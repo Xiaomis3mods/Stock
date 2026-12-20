@@ -377,7 +377,7 @@ fun PosScreen(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(640.dp)
+                    .padding(bottom = 8.dp)
             )
         }
     }
@@ -392,14 +392,14 @@ fun PosScreen(
 
         if (isTerminalWide) {
             val ticketWidth = when {
-                maxWidth < 720.dp -> 212.dp
-                maxWidth < 920.dp -> 248.dp
-                else -> 296.dp
+                maxWidth < 720.dp -> 244.dp
+                maxWidth < 920.dp -> 278.dp
+                else -> 312.dp
             }
             val categoryWidth = when {
-                maxWidth < 720.dp -> 108.dp
-                maxWidth < 920.dp -> 128.dp
-                else -> 152.dp
+                maxWidth < 720.dp -> 100.dp
+                maxWidth < 920.dp -> 122.dp
+                else -> 148.dp
             }
             val gridColumns = when {
                 maxWidth >= 1040.dp -> 4
@@ -1097,157 +1097,72 @@ private fun PosProductTile(
             .height(if (compact) 128.dp else 152.dp)
             .testTag("pos_tile_${product.id}")
     ) {
-        if (product.imageFileName.isNotBlank()) {
-            // Full-bleed product photo covering the entire card; crisp scrim + pills at the bottom
-            Box(modifier = Modifier.fillMaxSize()) {
-                com.example.ui.components.ProductPhotoOrFallback(
-                    fileName = product.imageFileName,
-                    imageUpdatedAt = product.imageUpdatedAt,
-                    contentDescription = product.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    fallback = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = if (outOfStock) {
-                                            listOf(Color(0xFF8C97A6), Color(0xFF647182))
-                                        } else {
-                                            listOf(visual.tint, visual.tint.copy(alpha = 0.82f))
-                                        }
-                                    )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = visual.icon,
-                                contentDescription = product.category,
-                                tint = Color.White.copy(alpha = 0.35f),
-                                modifier = Modifier.size(44.dp)
-                            )
-                        }
-                    }
-                )
-
-                // Dark bottom gradient scrim so fonts, price & stock stay crisp on any photo
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.65f),
-                                    Color.Black.copy(alpha = 0.88f)
-                                )
-                            )
-                        )
-                        .padding(horizontal = 8.dp, vertical = 7.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = product.name,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // High-contrast price pill
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.White.copy(alpha = 0.94f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = FormatUtils.currency(product.salePrice, currencySymbol),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            // Stock pill
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(
-                                        when {
-                                            outOfStock -> ext.merma.copy(alpha = 0.92f)
-                                            product.isLowStock -> ext.warning.copy(alpha = 0.92f)
-                                            else -> Color.Black.copy(alpha = 0.58f)
-                                        }
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (outOfStock) "Agotado"
-                                    else "${FormatUtils.quantity(product.stock)} ${product.unit}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (inCart) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top area: real product photo edge-to-edge (with subtle scrim) or category gradient,
+            // preserving the exact same title, cart badge, and stock pill layout.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                val gradientBackground: @Composable () -> Unit = {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primary)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = if (outOfStock) {
+                                        listOf(Color(0xFF8C97A6), Color(0xFF647182))
+                                    } else {
+                                        listOf(visual.tint, visual.tint.copy(alpha = 0.82f))
+                                    }
+                                )
+                            )
                     ) {
-                        Text(
-                            text = FormatUtils.quantity(qtyInCart),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
+                        Icon(
+                            imageVector = visual.icon,
+                            contentDescription = product.category,
+                            tint = Color.White.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .size(if (compact) 36.dp else 44.dp)
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 10.dp, bottom = 8.dp)
                         )
                     }
                 }
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Bold accent header strip with stock pill anchored cleanly inside
+
+                if (product.imageFileName.isNotBlank()) {
+                    com.example.ui.components.ProductPhotoOrFallback(
+                        fileName = product.imageFileName,
+                        imageUpdatedAt = product.imageUpdatedAt,
+                        contentDescription = product.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        fallback = gradientBackground
+                    )
+                    // Subtle top/bottom scrim so white title and stock pill remain crisp over any photo
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.56f),
+                                        Color.Black.copy(alpha = 0.10f),
+                                        Color.Black.copy(alpha = 0.54f)
+                                    )
+                                )
+                            )
+                    )
+                } else {
+                    gradientBackground()
+                }
+
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = if (outOfStock) {
-                                    listOf(Color(0xFF8C97A6), Color(0xFF647182))
-                                } else {
-                                    listOf(visual.tint, visual.tint.copy(alpha = 0.82f))
-                                }
-                            )
-                        )
+                        .fillMaxSize()
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    Icon(
-                        imageVector = visual.icon,
-                        contentDescription = product.category,
-                        tint = Color.White.copy(alpha = 0.22f),
-                        modifier = Modifier
-                            .size(if (compact) 36.dp else 44.dp)
-                            .align(Alignment.BottomEnd)
-                    )
                     Text(
                         text = product.name,
                         style = MaterialTheme.typography.titleSmall,
@@ -1282,8 +1197,9 @@ private fun PosProductTile(
                             .clip(RoundedCornerShape(6.dp))
                             .background(
                                 when {
-                                    outOfStock -> ext.merma.copy(alpha = 0.85f)
-                                    product.isLowStock -> ext.warning.copy(alpha = 0.88f)
+                                    outOfStock -> ext.merma.copy(alpha = 0.88f)
+                                    product.isLowStock -> ext.warning.copy(alpha = 0.90f)
+                                    product.imageFileName.isNotBlank() -> Color.Black.copy(alpha = 0.58f)
                                     else -> Color.Black.copy(alpha = 0.26f)
                                 }
                             )
@@ -1299,23 +1215,24 @@ private fun PosProductTile(
                         )
                     }
                 }
+            }
 
-                // Full-width crisp white price footer (zero overlap)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = if (compact) 6.dp else 8.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        text = FormatUtils.currency(product.salePrice, currencySymbol),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            // Full-width crisp white price footer (same style for photo & non-photo tiles)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ext.cardSurface)
+                    .padding(horizontal = 10.dp, vertical = if (compact) 6.dp else 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = FormatUtils.currency(product.salePrice, currencySymbol),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -1392,48 +1309,55 @@ private fun TicketPanelContent(
             }
         }
 
-        // Line items
-        if (cartLines.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(
-                        Icons.Rounded.PointOfSale,
-                        contentDescription = null,
-                        tint = ext.mutedText.copy(alpha = 0.5f),
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Text(
-                        text = "Sin artículos todavía",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Toca cualquier producto para añadirlo al ticket.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ext.mutedText,
-                        textAlign = TextAlign.Center
-                    )
+        // Scrollable ticket body: keeps items, payment selector, discount/note, and cancel always accessible
+        // even on short landscape phone screens while pinning TOTAL + COBRAR VENTA at the bottom.
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = if (compact) 4.dp else 6.dp)
+        ) {
+            if (cartLines.isEmpty()) {
+                item(key = "empty_ticket") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (compact) 12.dp else 20.dp,
+                                vertical = if (compact) 12.dp else 28.dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.PointOfSale,
+                            contentDescription = null,
+                            tint = ext.mutedText.copy(alpha = 0.5f),
+                            modifier = Modifier.size(if (compact) 28.dp else 44.dp)
+                        )
+                        Text(
+                            text = "Sin artículos todavía",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        if (!compact) {
+                            Text(
+                                text = "Toca cualquier producto para añadirlo al ticket.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.mutedText,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 6.dp)
-            ) {
+            } else {
                 items(cartLines, key = { it.first.id }) { (product, qty) ->
                     Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -1446,14 +1370,18 @@ private fun TicketPanelContent(
                                 Text(
                                     text = "${FormatUtils.quantity(qty)} × ${FormatUtils.currency(product.salePrice, currencySymbol)}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = ext.mutedText
+                                    color = ext.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = FormatUtils.currency(product.salePrice * qty, currencySymbol),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
                             )
                         }
                         Row(
@@ -1488,76 +1416,160 @@ private fun TicketPanelContent(
                         HorizontalDivider(color = ext.cardBorder)
                     }
                 }
+            }
+
+            if (compact) {
                 if (isRegisterOpen) {
-                    item(key = "payment_controls") {
-                        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    item(key = "compact_payment_controls") {
+                        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                             com.example.ui.components.PaymentControlsPanel(
                                 total = total,
                                 currencySymbol = currencySymbol,
                                 paymentMethod = paymentMethod,
                                 splitCashInput = splitCashInput,
                                 splitTransferInput = splitTransferInput,
-                                cashTenderedInput = cashTenderedInput,
                                 onSelectMethod = onSelectPaymentMethod,
                                 onCashSplitChanged = onSplitCashChanged,
-                                onTransferSplitChanged = onSplitTransferChanged,
-                                onTenderedChanged = onCashTenderedChanged
+                                onTransferSplitChanged = onSplitTransferChanged
                             )
+                        }
+                    }
+                }
+                item(key = "compact_discount_row") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onOpenDiscount,
+                            shape = RoundedCornerShape(10.dp),
+                            color = ext.cardSurface,
+                            border = BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    if (isAdmin) Icons.Rounded.Percent else Icons.Rounded.EditNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        !isAdmin -> if (note.isNotBlank()) "Editar nota" else "Nota"
+                                        discount > 0 -> "-${FormatUtils.currency(discount, currencySymbol)}"
+                                        else -> "Desc./Nota"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = FormatUtils.currency(rawSubtotal, currencySymbol),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (cartLines.isNotEmpty()) {
+                    item(key = "compact_cancel_row") {
+                        OutlinedButton(
+                            onClick = onRequestCancel,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ext.merma.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.merma),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .height(48.dp)
+                                .testTag("ticket_cancel_sale_button")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cancelar venta", fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
                 }
             }
         }
 
-        // Totals + Discount + Big COBRAR button + Cancel sale button
+        // Fixed bottom summary: always shows full TOTAL and COBRAR VENTA on landscape and portrait
+        HorizontalDivider(color = ext.cardBorder)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 12.dp),
+                .padding(horizontal = 10.dp, vertical = if (compact) 8.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = onOpenDiscount,
-                    shape = RoundedCornerShape(10.dp),
-                    color = ext.cardSurface,
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            if (isAdmin) Icons.Rounded.Percent else Icons.Rounded.EditNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = when {
-                                !isAdmin -> if (note.isNotBlank()) "Editar nota" else "Nota"
-                                discount > 0 -> "-${FormatUtils.currency(discount, currencySymbol)}"
-                                else -> "Desc./Nota"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1
-                        )
-                    }
+            if (!compact) {
+                if (isRegisterOpen) {
+                    com.example.ui.components.PaymentControlsPanel(
+                        total = total,
+                        currencySymbol = currencySymbol,
+                        paymentMethod = paymentMethod,
+                        splitCashInput = splitCashInput,
+                        splitTransferInput = splitTransferInput,
+                        onSelectMethod = onSelectPaymentMethod,
+                        onCashSplitChanged = onSplitCashChanged,
+                        onTransferSplitChanged = onSplitTransferChanged
+                    )
                 }
-                Text(
-                    text = FormatUtils.currency(rawSubtotal, currencySymbol),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ext.mutedText,
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onOpenDiscount,
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.cardSurface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                if (isAdmin) Icons.Rounded.Percent else Icons.Rounded.EditNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = when {
+                                    !isAdmin -> if (note.isNotBlank()) "Editar nota" else "Nota"
+                                    discount > 0 -> "-${FormatUtils.currency(discount, currencySymbol)}"
+                                    else -> "Desc./Nota"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Text(
+                        text = FormatUtils.currency(rawSubtotal, currencySymbol),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ext.mutedText,
+                        maxLines = 1
+                    )
+                }
             }
 
             Row(
@@ -1565,23 +1577,26 @@ private fun TicketPanelContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text("TOTAL", style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
                     if (isAdmin && cartLines.isNotEmpty() && !compact) {
                         Text(
                             text = "Ganancia: ${FormatUtils.currency(estimatedProfit, currencySymbol)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.positive,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = FormatUtils.currency(total, currencySymbol),
-                    style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                    style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -1597,7 +1612,7 @@ private fun TicketPanelContent(
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("COBRAR VENTA", fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("COBRAR VENTA", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 Button(
@@ -1614,11 +1629,11 @@ private fun TicketPanelContent(
                 ) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("ABRIR CAJA", fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("ABRIR CAJA", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            if (cartLines.isNotEmpty()) {
+            if (!compact && cartLines.isNotEmpty()) {
                 OutlinedButton(
                     onClick = onRequestCancel,
                     shape = RoundedCornerShape(12.dp),

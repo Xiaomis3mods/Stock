@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.MarketCatalog
 import com.example.data.ThemeMode
+import com.example.sync.DirectLinkUiState
 import com.example.sync.DiscoveredPeer
 import com.example.sync.SyncUiState
 import com.example.ui.MercaditoUiState
@@ -68,6 +69,7 @@ import com.example.ui.theme.MercaditoTokens
 fun SettingsScreen(
     state: MercaditoUiState,
     syncState: SyncUiState,
+    directSyncState: DirectLinkUiState = DirectLinkUiState(),
     nowMillis: Long,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectCurrency: (String) -> Unit,
@@ -78,6 +80,13 @@ fun SettingsScreen(
     onConnectByIp: (String) -> Unit,
     onUnpairPeer: (String) -> Unit,
     onSyncNow: () -> Unit,
+    onStartHotspot: () -> Unit = {},
+    onStopHotspot: () -> Unit = {},
+    onStartP2pDiscovery: () -> Unit = {},
+    onStopP2pDiscovery: () -> Unit = {},
+    onCreateP2pGroup: () -> Unit = {},
+    onConnectP2pPeer: (String) -> Unit = {},
+    onDisconnectP2p: () -> Unit = {},
     onSaveBackup: () -> Unit,
     onShareBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -189,6 +198,7 @@ fun SettingsScreen(
                         ) {
                             LocalWifiSyncCard(
                                 syncState = syncState,
+                                directState = directSyncState,
                                 businessName = state.settings.businessName,
                                 onToggleEnabled = onToggleWifiSync,
                                 onStartScan = onStartWifiScan,
@@ -196,7 +206,14 @@ fun SettingsScreen(
                                 onRequestPair = onRequestPair,
                                 onConnectByIp = onConnectByIp,
                                 onUnpair = onUnpairPeer,
-                                onSyncNow = onSyncNow
+                                onSyncNow = onSyncNow,
+                                onStartHotspot = onStartHotspot,
+                                onStopHotspot = onStopHotspot,
+                                onStartP2pDiscovery = onStartP2pDiscovery,
+                                onStopP2pDiscovery = onStopP2pDiscovery,
+                                onCreateP2pGroup = onCreateP2pGroup,
+                                onConnectP2pPeer = onConnectP2pPeer,
+                                onDisconnectP2p = onDisconnectP2p
                             )
                             BackupRestoreCard(
                                 productCount = state.overview.productCount,
@@ -223,6 +240,7 @@ fun SettingsScreen(
                 item {
                     LocalWifiSyncCard(
                         syncState = syncState,
+                        directState = directSyncState,
                         businessName = state.settings.businessName,
                         onToggleEnabled = onToggleWifiSync,
                         onStartScan = onStartWifiScan,
@@ -230,7 +248,14 @@ fun SettingsScreen(
                         onRequestPair = onRequestPair,
                         onConnectByIp = onConnectByIp,
                         onUnpair = onUnpairPeer,
-                        onSyncNow = onSyncNow
+                        onSyncNow = onSyncNow,
+                        onStartHotspot = onStartHotspot,
+                        onStopHotspot = onStopHotspot,
+                        onStartP2pDiscovery = onStartP2pDiscovery,
+                        onStopP2pDiscovery = onStopP2pDiscovery,
+                        onCreateP2pGroup = onCreateP2pGroup,
+                        onConnectP2pPeer = onConnectP2pPeer,
+                        onDisconnectP2p = onDisconnectP2p
                     )
                 }
                 item {
@@ -540,7 +565,7 @@ private fun PrivacyInfoCard() {
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 3.0.",
+                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 5.0.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                 )

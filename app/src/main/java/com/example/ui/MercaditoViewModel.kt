@@ -36,9 +36,11 @@ import com.example.printing.SaleTicketData
 import com.example.printing.SaleTicketItem
 import com.example.printing.TicketFormatter
 import com.example.printing.TicketPrinterManager
+import com.example.sync.DirectLinkUiState
 import com.example.sync.DiscoveredPeer
 import com.example.sync.LocalWifiSyncManager
 import com.example.sync.SyncUiState
+import com.example.sync.WifiDirectAndHotspotManager
 import com.example.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -214,6 +216,22 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val syncState: StateFlow<SyncUiState> = syncManager.state
 
+    private val directSyncManager = WifiDirectAndHotspotManager(
+        context = application,
+        onDirectLinkReady = { hostOrLocalIp, isHost ->
+            if (syncManager.state.value.enabled) {
+                syncManager.onDirectLinkEstablished(hostOrLocalIp, isHost)
+            }
+        },
+        onHotspotStopped = {
+            syncManager.refreshLocalIp()
+        },
+        onEventMessage = { message, isError ->
+            emitSnackbar(message, isError)
+        }
+    )
+    val directSyncState: StateFlow<DirectLinkUiState> = directSyncManager.state
+
     private val _selectedDateKey = MutableStateFlow(MarketRepository.todayDateKey())
     private val _searchQuery = MutableStateFlow("")
     private val _selectedCategory = MutableStateFlow("Todas")
@@ -339,6 +357,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        directSyncManager.shutdown()
         syncManager.shutdown()
         super.onCleared()
     }
@@ -555,6 +574,52 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     fun syncNow() {
         if (!requireAdmin()) return
         syncManager.syncNow()
+    }
+
+    fun startHotspotSync() {
+        if (!requireAdmin()) return
+        if (!syncManager.state.value.enabled) {
+            syncManager.setEnabled(true)
+        }
+        directSyncManager.startLocalHotspot()
+    }
+
+    fun stopHotspotSync() {
+        if (!requireAdmin()) return
+        directSyncManager.stopLocalHotspot()
+    }
+
+    fun startWifiDirectDiscovery() {
+        if (!requireAdmin()) return
+        if (!syncManager.state.value.enabled) {
+            syncManager.setEnabled(true)
+        }
+        directSyncManager.startP2pDiscovery()
+    }
+
+    fun stopWifiDirectDiscovery() {
+        directSyncManager.stopP2pDiscovery()
+    }
+
+    fun createWifiDirectGroup() {
+        if (!requireAdmin()) return
+        if (!syncManager.state.value.enabled) {
+            syncManager.setEnabled(true)
+        }
+        directSyncManager.createP2pGroup()
+    }
+
+    fun connectWifiDirectPeer(deviceAddress: String) {
+        if (!requireAdmin()) return
+        if (!syncManager.state.value.enabled) {
+            syncManager.setEnabled(true)
+        }
+        directSyncManager.connectToP2pPeer(deviceAddress)
+    }
+
+    fun disconnectWifiDirect() {
+        if (!requireAdmin()) return
+        directSyncManager.disconnectP2p()
     }
 
     fun completeInitialSetupWithAdmin(
@@ -1563,25 +1628,6 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             else -> PaymentMethod.MIXED
         }
 
-        val tenderedRaw = _cashTenderedInput.value.trim()
-        val tendered = if (effectiveMethod != PaymentMethod.TRANSFER && tenderedRaw.isNotBlank()) {
-            parseAmount(tenderedRaw)
-        } else {
-            null
-        }
-        if (tendered != null && tendered + 0.005 < cashPortion) {
-            emitSnackbar(
-                "El monto recibido (${FormatUtils.currency(tendered, snapshot.settings.currencySymbol)}) es menor que el efectivo a cobrar (${FormatUtils.currency(cashPortion, snapshot.settings.currencySymbol)}).",
-                isError = true
-            )
-            return
-        }
-        val changeAmount = if (tendered != null && tendered >= cashPortion) {
-            (tendered - cashPortion).coerceAtLeast(0.0)
-        } else {
-            0.0
-        }
-
         val note = _cartNote.value
         val sym = snapshot.settings.currencySymbol
         val actor = snapshot.currentUser?.displayName.orEmpty()
@@ -1609,8 +1655,8 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                 paymentMethod = effectiveMethod,
                 cashAmount = cashPortion,
                 transferAmount = transferPortion,
-                tenderedAmount = tendered,
-                changeAmount = changeAmount,
+                tenderedAmount = null,
+                changeAmount = 0.0,
                 saleTimestamp = saleTs
             )
             when (result) {
@@ -1626,16 +1672,13 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                         paymentMethod = effectiveMethod,
                         cashAmount = cashPortion,
                         transferAmount = transferPortion,
-                        tenderedAmount = tendered,
-                        changeAmount = changeAmount,
+                        tenderedAmount = null,
+                        changeAmount = 0.0,
                         note = note.trim()
                     )
                     _lastSaleTicket.value = ticketData
                     clearCart()
-                    val changeHint = if (changeAmount > 0.004) {
-                        " · Cambio: ${FormatUtils.currency(changeAmount, sym)}"
-                    } else ""
-                    emitSnackbar("${result.message} $sym$changeHint")
+                    emitSnackbar("${result.message} $sym")
 
                     // Dependiente/Cajero ALWAYS prints the sale ticket; Admin follows optional auto-print setting
                     val shouldPrint = !snapshot.isAdmin || _printerConfig.value.autoPrintOnSale
