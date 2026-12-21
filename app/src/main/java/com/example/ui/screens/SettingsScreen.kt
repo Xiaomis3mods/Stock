@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.MarketCatalog
 import com.example.data.ThemeMode
@@ -365,7 +367,7 @@ private fun AppearanceAndCurrencyCard(
                         ),
                         modifier = Modifier.testTag("theme_option_${mode.name.lowercase()}")
                     ) {
-                        Text(label, maxLines = 1)
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -397,13 +399,20 @@ private fun AppearanceAndCurrencyCard(
                     FilterChip(
                         selected = currentCurrency == code,
                         onClick = { onSelectCurrency(code) },
-                        label = { Text(label) },
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("settings_currency_${code.lowercase()}")
                     )
                 }
@@ -593,7 +602,7 @@ private fun PrivacyInfoCard() {
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 6.0.",
+                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 7.0.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                 )

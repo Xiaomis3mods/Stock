@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -495,7 +497,7 @@ private fun MercaditoApp(
         val isShortLandscape = useRail && maxHeight < 480.dp
 
         Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = {
                 SnackbarHost(hostState = snackbarHostState) { data ->
@@ -725,7 +727,7 @@ private fun MercaditoApp(
                                         ),
                                         modifier = Modifier.testTag("subtab_ajustes")
                                     ) {
-                                        Text("Ajustes", maxLines = 1)
+                                        Text("Ajustes", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     SegmentedButton(
                                         selected = settingsSubTab == 1,
@@ -737,7 +739,7 @@ private fun MercaditoApp(
                                         ),
                                         modifier = Modifier.testTag("subtab_usuarios")
                                     ) {
-                                        Text("Usuarios", maxLines = 1)
+                                        Text("Usuarios", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     SegmentedButton(
                                         selected = settingsSubTab == 2,
@@ -749,80 +751,86 @@ private fun MercaditoApp(
                                         ),
                                         modifier = Modifier.testTag("subtab_negocio")
                                     ) {
-                                        Text("Negocio", maxLines = 1)
+                                        Text("Negocio", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                when (settingsSubTab) {
-                                    0 -> SettingsScreen(
-                                        state = state,
-                                        syncState = syncState,
-                                        directSyncState = directSyncState,
-                                        nowMillis = nowMillis,
-                                        onSelectTheme = viewModel::setThemeMode,
-                                        onSelectCurrency = viewModel::setCurrency,
-                                        onToggleWifiSync = viewModel::setWifiSyncEnabled,
-                                        onStartWifiScan = viewModel::startWifiScan,
-                                        onStopWifiScan = viewModel::stopWifiScan,
-                                        onRequestPair = viewModel::requestPairWithPeer,
-                                        onConnectByIp = viewModel::connectWifiByIp,
-                                        onUnpairPeer = viewModel::unpairPeer,
-                                        onSyncNow = viewModel::syncNow,
-                                        onStartHotspot = viewModel::startHotspotSync,
-                                        onStopHotspot = viewModel::stopHotspotSync,
-                                        onStartP2pDiscovery = viewModel::startWifiDirectDiscovery,
-                                        onStopP2pDiscovery = viewModel::stopWifiDirectDiscovery,
-                                        onCreateP2pGroup = viewModel::createWifiDirectGroup,
-                                        onConnectP2pPeer = viewModel::connectWifiDirectPeer,
-                                        onDisconnectP2p = viewModel::disconnectWifiDirect,
-                                        printerConfig = printerConfig,
-                                        onConnectBluetoothPrinter = {
-                                            initialPrinterMode = com.example.printing.PrinterConnectionType.BLUETOOTH
-                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
-                                                !com.example.printing.TicketPrinterManager.hasBluetoothConnectPermission(context)
-                                            ) {
-                                                bluetoothPermissionLauncher.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
-                                            } else {
-                                                viewModel.refreshPairedPrinters()
-                                            }
-                                            showPrinterSettings = true
-                                        },
-                                        onConnectWifiPrinter = {
-                                            initialPrinterMode = com.example.printing.PrinterConnectionType.NETWORK_TCP
-                                            showPrinterSettings = true
-                                        },
-                                        onTogglePrinterAutoPrint = { enabled ->
-                                            viewModel.updatePrinterConfig(printerConfig.copy(autoPrintOnSale = enabled))
-                                        },
-                                        onPrintTestTicket = viewModel::printTestTicket,
-                                        onDisconnectPrinter = viewModel::disconnectPrinter,
-                                        onSaveBackup = viewModel::prepareBackupForSave,
-                                        onShareBackup = viewModel::prepareBackupForShare,
-                                        onImportBackup = {
-                                            openBackupLauncher.launch(
-                                                arrayOf("application/json", "text/plain", "application/octet-stream", "*/*")
-                                            )
-                                        },
-                                        onClearMovements = viewModel::clearAllMovements,
-                                        onResetAllData = viewModel::resetAllData
-                                    )
-                                    1 -> UsersScreen(
-                                        state = state,
-                                        onCreateCashier = viewModel::createCashierUser,
-                                        onUpdateUser = viewModel::updateUserProfile,
-                                        onDeleteUser = viewModel::deleteUser,
-                                        onLogout = viewModel::logout
-                                    )
-                                    else -> BusinessScreen(
-                                        state = state,
-                                        onSaveSettings = viewModel::updateSettings,
-                                        onAddCategory = viewModel::addCategory,
-                                        onRenameCategory = viewModel::renameCategory,
-                                        onDeleteCategory = viewModel::deleteCategory,
-                                        onAddUnit = viewModel::addUnit,
-                                        onRenameUnit = viewModel::renameUnit,
-                                        onDeleteUnit = viewModel::deleteUnit,
-                                        onExportInventoryPdf = { pendingPdfExport = PendingPdfKind.INVENTORY }
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                ) {
+                                    when (settingsSubTab) {
+                                        0 -> SettingsScreen(
+                                            state = state,
+                                            syncState = syncState,
+                                            directSyncState = directSyncState,
+                                            nowMillis = nowMillis,
+                                            onSelectTheme = viewModel::setThemeMode,
+                                            onSelectCurrency = viewModel::setCurrency,
+                                            onToggleWifiSync = viewModel::setWifiSyncEnabled,
+                                            onStartWifiScan = viewModel::startWifiScan,
+                                            onStopWifiScan = viewModel::stopWifiScan,
+                                            onRequestPair = viewModel::requestPairWithPeer,
+                                            onConnectByIp = viewModel::connectWifiByIp,
+                                            onUnpairPeer = viewModel::unpairPeer,
+                                            onSyncNow = viewModel::syncNow,
+                                            onStartHotspot = viewModel::startHotspotSync,
+                                            onStopHotspot = viewModel::stopHotspotSync,
+                                            onStartP2pDiscovery = viewModel::startWifiDirectDiscovery,
+                                            onStopP2pDiscovery = viewModel::stopWifiDirectDiscovery,
+                                            onCreateP2pGroup = viewModel::createWifiDirectGroup,
+                                            onConnectP2pPeer = viewModel::connectWifiDirectPeer,
+                                            onDisconnectP2p = viewModel::disconnectWifiDirect,
+                                            printerConfig = printerConfig,
+                                            onConnectBluetoothPrinter = {
+                                                initialPrinterMode = com.example.printing.PrinterConnectionType.BLUETOOTH
+                                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                                                    !com.example.printing.TicketPrinterManager.hasBluetoothConnectPermission(context)
+                                                ) {
+                                                    bluetoothPermissionLauncher.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+                                                } else {
+                                                    viewModel.refreshPairedPrinters()
+                                                }
+                                                showPrinterSettings = true
+                                            },
+                                            onConnectWifiPrinter = {
+                                                initialPrinterMode = com.example.printing.PrinterConnectionType.NETWORK_TCP
+                                                showPrinterSettings = true
+                                            },
+                                            onTogglePrinterAutoPrint = { enabled ->
+                                                viewModel.updatePrinterConfig(printerConfig.copy(autoPrintOnSale = enabled))
+                                            },
+                                            onPrintTestTicket = viewModel::printTestTicket,
+                                            onDisconnectPrinter = viewModel::disconnectPrinter,
+                                            onSaveBackup = viewModel::prepareBackupForSave,
+                                            onShareBackup = viewModel::prepareBackupForShare,
+                                            onImportBackup = {
+                                                openBackupLauncher.launch(
+                                                    arrayOf("application/json", "text/plain", "application/octet-stream", "*/*")
+                                                )
+                                            },
+                                            onClearMovements = viewModel::clearAllMovements,
+                                            onResetAllData = viewModel::resetAllData
+                                        )
+                                        1 -> UsersScreen(
+                                            state = state,
+                                            onCreateCashier = viewModel::createCashierUser,
+                                            onUpdateUser = viewModel::updateUserProfile,
+                                            onDeleteUser = viewModel::deleteUser,
+                                            onLogout = viewModel::logout
+                                        )
+                                        else -> BusinessScreen(
+                                            state = state,
+                                            onSaveSettings = viewModel::updateSettings,
+                                            onAddCategory = viewModel::addCategory,
+                                            onRenameCategory = viewModel::renameCategory,
+                                            onDeleteCategory = viewModel::deleteCategory,
+                                            onAddUnit = viewModel::addUnit,
+                                            onRenameUnit = viewModel::renameUnit,
+                                            onDeleteUnit = viewModel::deleteUnit,
+                                            onExportInventoryPdf = { pendingPdfExport = PendingPdfKind.INVENTORY }
+                                        )
+                                    }
                                 }
                             }
                         }

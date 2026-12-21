@@ -1,9 +1,13 @@
 package com.example.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,14 +30,17 @@ import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.ConnectException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.NoRouteToHostException
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -62,7 +69,10 @@ class LocalWifiSyncManager(
     private val prefs = SyncPreferences(appContext)
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private data class TcpCallResult(val json: JSONObject?, val errorDetail: String?)
 
     private val _state = MutableStateFlow(
         SyncUiState(
@@ -82,6 +92,8 @@ class LocalWifiSyncManager(
     private var udpSocket: DatagramSocket? = null
     @Volatile
     private var multicastLock: WifiManager.MulticastLock? = null
+    @Volatile
+    private var wifiLock: WifiManager.WifiLock? = null
     private val remoteMergeDepth = AtomicInteger(0)
     private val pendingLocalChange = AtomicBoolean(false)
 
@@ -281,6 +293,11 @@ class LocalWifiSyncManager(
             onEventMessage("Activa la sincronización WiFi local antes de vincular.", true)
             return
         }
+        val cleanHost = normalizeHostAddress(peer.host)
+        if (cleanHost.isBlank()) {
+            onEventMessage("Dirección IP no válida para \"${peer.businessName}\".", true)
+            return
+        }
         awaitingPairIds.add(peer.deviceId)
         _state.update { it.copy(awaitingApprovalDeviceIds = awaitingPairIds.toSet(), lastError = null) }
         scope.launch {
@@ -292,18 +309,41 @@ class LocalWifiSyncManager(
                 put("port", listenPort)
                 put("sentAt", System.currentTimeMillis())
             }
-            val resp = sendTcpRequest(peer.host, peer.port, request)
+            val candidatePorts = buildList {
+                if (peer.port > 0) add(peer.port)
+                if (SyncProtocol.DEFAULT_TCP_PORT != peer.port) add(SyncProtocol.DEFAULT_TCP_PORT)
+            }
+            var resp: JSONObject? = null
+            var lastErrorDetail: String? = null
+            outer@ for (port in candidatePorts) {
+                for (attempt in 1..2) {
+                    val result = sendTcpRequestDetailed(
+                        host = cleanHost,
+                        port = port,
+                        payload = request,
+                        connectTimeoutMs = 5_000,
+                        readTimeoutMs = 15_000
+                    )
+                    if (result.json != null) {
+                        resp = result.json
+                        break@outer
+                    }
+                    lastErrorDetail = result.errorDetail
+                    if (attempt == 1) delay(700L)
+                }
+            }
             if (resp != null && resp.optString("type") == SyncProtocol.TYPE_ACK) {
                 onEventMessage("Solicitud enviada a \"${peer.businessName}\". Acepta en el otro dispositivo.", false)
             } else {
                 awaitingPairIds.remove(peer.deviceId)
+                val reason = lastErrorDetail?.takeIf { it.isNotBlank() } ?: "Sin respuesta del equipo"
                 _state.update {
                     it.copy(
                         awaitingApprovalDeviceIds = awaitingPairIds.toSet(),
-                        lastError = "No se pudo contactar a ${peer.businessName} (${peer.host})."
+                        lastError = "No se pudo contactar a ${peer.businessName} ($cleanHost): $reason."
                     )
                 }
-                onEventMessage("No se pudo conectar con \"${peer.businessName}\". Verifica que ambos estén en el mismo WiFi.", true)
+                onEventMessage("No se pudo conectar con \"${peer.businessName}\" ($reason).", true)
             }
         }
     }
@@ -311,6 +351,7 @@ class LocalWifiSyncManager(
     fun respondToPairRequest(accept: Boolean) {
         val req = _state.value.pendingPairRequest ?: return
         _state.update { it.copy(pendingPairRequest = null) }
+        val cleanHost = normalizeHostAddress(req.host)
         scope.launch {
             if (!accept) {
                 val rejectMsg = JSONObject().apply {
@@ -318,7 +359,7 @@ class LocalWifiSyncManager(
                     put("deviceId", prefs.deviceId)
                     put("businessName", businessNameProvider().ifBlank { "Mi Mercado" })
                 }
-                sendTcpRequest(req.host, req.port, rejectMsg)
+                sendTcpRequestWithRetry(cleanHost, req.port, rejectMsg)
                 onEventMessage("Solicitud de \"${req.businessName}\" rechazada.", false)
                 return@launch
             }
@@ -329,7 +370,7 @@ class LocalWifiSyncManager(
                 deviceId = req.deviceId,
                 businessName = req.businessName,
                 deviceLabel = req.deviceLabel,
-                lastHost = req.host,
+                lastHost = cleanHost,
                 lastPort = req.port,
                 pairToken = token,
                 pairedAt = now,
@@ -349,12 +390,13 @@ class LocalWifiSyncManager(
                 put("pairToken", token)
                 put("sentAt", now)
             }
-            val resp = sendTcpRequest(req.host, req.port, acceptMsg)
-            if (resp != null && resp.optString("type") == SyncProtocol.TYPE_ACK) {
+            val result = sendTcpRequestWithRetry(cleanHost, req.port, acceptMsg)
+            if (result.json != null && result.json.optString("type") == SyncProtocol.TYPE_ACK) {
                 onEventMessage("Vinculado con \"${req.businessName}\". Sincronizando datos...", false)
                 pushSnapshotToPeer(newPeer, wantReply = true)
             } else {
-                onEventMessage("No se pudo confirmar la vinculación con \"${req.businessName}\".", true)
+                val reason = result.errorDetail?.takeIf { it.isNotBlank() } ?: "Sin respuesta"
+                onEventMessage("No se pudo confirmar la vinculación con \"${req.businessName}\" ($reason).", true)
             }
         }
     }
@@ -493,6 +535,7 @@ class LocalWifiSyncManager(
         }
         serverSocket = socket
         listenPort = socket.localPort
+        acquireWifiLock()
         _state.update {
             it.copy(
                 isRunning = true,
@@ -560,6 +603,7 @@ class LocalWifiSyncManager(
         stopNsdDiscovery()
         unregisterNsdService()
         releaseMulticastLock()
+        releaseWifiLock()
 
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -611,7 +655,7 @@ class LocalWifiSyncManager(
         socket.use { s ->
             runCatching {
                 s.soTimeout = 30_000
-                val remoteIp = s.inetAddress?.hostAddress.orEmpty()
+                val remoteIp = normalizeHostAddress(s.inetAddress?.hostAddress.orEmpty())
                 val reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))
                 val line = reader.readLine() ?: return@runCatching
                 if (line.length > SyncProtocol.MAX_MESSAGE_BYTES) return@runCatching
@@ -868,6 +912,22 @@ class LocalWifiSyncManager(
         }.getOrDefault(false)
     }
 
+    private suspend fun sendTcpRequestWithRetry(
+        host: String,
+        port: Int,
+        payload: JSONObject,
+        connectTimeoutMs: Int = 5_000,
+        readTimeoutMs: Int = 15_000
+    ): TcpCallResult {
+        var lastResult = TcpCallResult(null, null)
+        for (attempt in 1..2) {
+            lastResult = sendTcpRequestDetailed(host, port, payload, connectTimeoutMs, readTimeoutMs)
+            if (lastResult.json != null) return lastResult
+            if (attempt == 1) delay(700L)
+        }
+        return lastResult
+    }
+
     private fun sendTcpRequest(
         host: String,
         port: Int,
@@ -875,18 +935,88 @@ class LocalWifiSyncManager(
         connectTimeoutMs: Int = 3_500,
         readTimeoutMs: Int = 10_000
     ): JSONObject? {
+        return sendTcpRequestDetailed(host, port, payload, connectTimeoutMs, readTimeoutMs).json
+    }
+
+    private fun sendTcpRequestDetailed(
+        host: String,
+        port: Int,
+        payload: JSONObject,
+        connectTimeoutMs: Int = 5_000,
+        readTimeoutMs: Int = 15_000
+    ): TcpCallResult {
+        val cleanHost = normalizeHostAddress(host)
+        if (cleanHost.isBlank() || port <= 0) {
+            return TcpCallResult(null, "IP o puerto inválido")
+        }
+
+        val wifiNetwork = findActiveWifiNetwork()
+        val socketAttempts: List<() -> Socket> = if (wifiNetwork != null) {
+            listOf(
+                { wifiNetwork.socketFactory.createSocket() },
+                { Socket() }
+            )
+        } else {
+            listOf { Socket() }
+        }
+
+        var lastError: Throwable? = null
+        for (factory in socketAttempts) {
+            try {
+                factory().use { socket ->
+                    socket.connect(InetSocketAddress(cleanHost, port), connectTimeoutMs)
+                    socket.soTimeout = readTimeoutMs
+                    val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
+                    writer.write(payload.toString())
+                    writer.write("\n")
+                    writer.flush()
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+                    val line = reader.readLine() ?: return TcpCallResult(null, "El otro equipo cerró la conexión")
+                    if (line.length > SyncProtocol.MAX_MESSAGE_BYTES) {
+                        return TcpCallResult(null, "Respuesta demasiado grande")
+                    }
+                    return TcpCallResult(JSONObject(line), null)
+                }
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        return TcpCallResult(null, describeNetworkError(lastError))
+    }
+
+    private fun describeNetworkError(error: Throwable?): String {
+        return when (error) {
+            is SocketTimeoutException -> "Tiempo de espera agotado"
+            is ConnectException -> "Conexión rechazada"
+            is NoRouteToHostException -> "Sin ruta al equipo en el WiFi"
+            null -> "Sin respuesta"
+            else -> error.localizedMessage?.take(60)?.ifBlank { "Error de red" } ?: "Error de red"
+        }
+    }
+
+    private fun normalizeHostAddress(raw: String): String {
+        var host = raw.trim()
+        if (host.startsWith("::ffff:", ignoreCase = true)) {
+            host = host.substring(7)
+        }
+        val zoneIdx = host.indexOf('%')
+        if (zoneIdx >= 0) {
+            host = host.substring(0, zoneIdx)
+        }
+        return host.trim()
+    }
+
+    private fun isIpv4Address(host: String): Boolean {
+        return host.contains('.') && !host.contains(':')
+    }
+
+    private fun findActiveWifiNetwork(): Network? {
+        val cm = connectivityManager ?: return null
         return runCatching {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
-                socket.soTimeout = readTimeoutMs
-                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
-                writer.write(payload.toString())
-                writer.write("\n")
-                writer.flush()
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
-                val line = reader.readLine() ?: return@use null
-                if (line.length > SyncProtocol.MAX_MESSAGE_BYTES) return@use null
-                JSONObject(line)
+            @Suppress("DEPRECATION")
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             }
         }.getOrNull()
     }
@@ -905,7 +1035,7 @@ class LocalWifiSyncManager(
             runCatching {
                 val packet = DatagramPacket(buffer, buffer.size)
                 socket.receive(packet)
-                val senderIp = packet.address?.hostAddress.orEmpty()
+                val senderIp = normalizeHostAddress(packet.address?.hostAddress.orEmpty())
                 val raw = String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
                 val obj = JSONObject(raw)
                 if (obj.optString("type") == SyncProtocol.TYPE_BEACON) {
@@ -931,10 +1061,14 @@ class LocalWifiSyncManager(
             put("port", listenPort)
         }.toString().toByteArray(StandardCharsets.UTF_8)
 
+        val targets = collectBroadcastAddresses()
+        val wifiNet = findActiveWifiNetwork()
         runCatching {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
-                val targets = collectBroadcastAddresses()
+                if (wifiNet != null) {
+                    runCatching { wifiNet.bindSocket(socket) }
+                }
                 targets.forEach { address ->
                     runCatching {
                         socket.send(
@@ -1136,7 +1270,17 @@ class LocalWifiSyncManager(
 
                             override fun onServiceResolved(info: NsdServiceInfo) {
                                 resolvingServices.remove(name)
-                                val host = info.host?.hostAddress.orEmpty()
+                                val rawHost = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    val addrs = info.hostAddresses
+                                    addrs.firstOrNull { it is Inet4Address }?.hostAddress
+                                        ?: addrs.firstOrNull()?.hostAddress
+                                        ?: info.host?.hostAddress
+                                        .orEmpty()
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    info.host?.hostAddress.orEmpty()
+                                }
+                                val host = normalizeHostAddress(rawHost)
                                 val port = info.port
                                 val attrs = info.attributes
                                 val idBytes = attrs?.get("id")
@@ -1202,6 +1346,33 @@ class LocalWifiSyncManager(
         }
     }
 
+    private fun acquireWifiLock() {
+        runCatching {
+            if (wifiLock == null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager?.createWifiLock(mode, "mercadito_wifi_sync_lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        }
+    }
+
     private fun handleDiscoveredPeer(
         deviceId: String,
         businessName: String,
@@ -1209,17 +1380,36 @@ class LocalWifiSyncManager(
         host: String,
         port: Int
     ) {
-        if (deviceId.isBlank() || deviceId == prefs.deviceId || host.isBlank() || port <= 0) return
+        val cleanHost = normalizeHostAddress(host)
+        if (deviceId.isBlank() || deviceId == prefs.deviceId || cleanHost.isBlank() || port <= 0) return
+
+        // Prefer IPv4 over IPv6 when the same peer is discovered via multiple channels (NSD + UDP/TCP)
+        val existingDiscovered = discoveredMap[deviceId]
+        val chosenHost = if (
+            existingDiscovered != null &&
+            isIpv4Address(existingDiscovered.host) &&
+            !isIpv4Address(cleanHost)
+        ) {
+            existingDiscovered.host
+        } else {
+            cleanHost
+        }
+
         val now = System.currentTimeMillis()
         val pairedList = _state.value.pairedPeers
         val existingPaired = pairedList.firstOrNull { it.deviceId == deviceId }
         if (existingPaired != null) {
-            val ipChanged = existingPaired.lastHost != host || existingPaired.lastPort != port
+            val pairedHost = if (isIpv4Address(existingPaired.lastHost) && !isIpv4Address(chosenHost)) {
+                existingPaired.lastHost
+            } else {
+                chosenHost
+            }
+            val ipChanged = existingPaired.lastHost != pairedHost || existingPaired.lastPort != port
             upsertPairedPeer(
                 existingPaired.copy(
                     businessName = businessName.ifBlank { existingPaired.businessName },
                     deviceLabel = deviceLabel.ifBlank { existingPaired.deviceLabel },
-                    lastHost = host,
+                    lastHost = pairedHost,
                     lastPort = port,
                     lastSeenAt = now
                 )
@@ -1238,7 +1428,7 @@ class LocalWifiSyncManager(
             deviceId = deviceId,
             businessName = businessName.ifBlank { "Mercadito" },
             deviceLabel = deviceLabel.ifBlank { "Dispositivo" },
-            host = host,
+            host = chosenHost,
             port = port,
             lastSeenAt = now,
             isPaired = existingPaired != null

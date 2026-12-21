@@ -13,10 +13,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -591,31 +593,41 @@ fun LocalWifiSyncCard(
                                     },
                                     enabled = !directState.isHotspotStarting,
                                     shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .heightIn(min = 56.dp)
                                         .testTag("hotspot_toggle_button")
                                 ) {
-                                    if (directState.isHotspotStarting) {
-                                        CircularProgressIndicator(
-                                            color = Color.White,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Iniciando...", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    } else {
-                                        Icon(
-                                            Icons.Rounded.WifiTethering,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = if (directState.isHotspotActive) "Detener hotspot" else "Crear hotspot",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (directState.isHotspotStarting) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                "Iniciando...",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Rounded.WifiTethering,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (directState.isHotspotActive) "Detener hotspot" else "Crear hotspot",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                                 OutlinedButton(
@@ -717,19 +729,33 @@ fun LocalWifiSyncCard(
                                     },
                                     enabled = directState.isP2pSupported,
                                     shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .heightIn(min = 56.dp)
                                         .testTag("p2p_discover_button")
                                 ) {
-                                    if (directState.isP2pDiscovering) {
-                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Detener", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    } else {
-                                        Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Buscar P2P", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (directState.isP2pDiscovering) {
+                                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                "Detener",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                "Buscar P2P",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                                 OutlinedButton(
@@ -742,14 +768,16 @@ fun LocalWifiSyncCard(
                                     },
                                     enabled = directState.isP2pSupported,
                                     shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .heightIn(min = 56.dp)
                                         .testTag("p2p_group_button")
                                 ) {
                                     Text(
                                         text = if (directState.isP2pGroupFormed) "Desconectar" else "Crear grupo",
-                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -932,7 +960,7 @@ fun LocalWifiSyncCard(
                                                     tint = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(20.dp)
                                                 )
-                                                Column {
+                                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                                     Text(
                                                         text = peer.businessName,
                                                         style = MaterialTheme.typography.titleSmall,
@@ -941,9 +969,17 @@ fun LocalWifiSyncCard(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        text = "${peer.deviceLabel} · ${peer.host}",
+                                                        text = peer.deviceLabel,
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = ext.mutedText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "IP ${peer.host}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.Medium,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
