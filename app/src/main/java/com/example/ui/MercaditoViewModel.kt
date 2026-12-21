@@ -1490,6 +1490,18 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         emitSnackbar("Configuración de impresora guardada.")
     }
 
+    fun disconnectPrinter() {
+        val cleared = _printerConfig.value.copy(
+            connectionType = com.example.printing.PrinterConnectionType.SYSTEM_PRINT,
+            bluetoothAddress = "",
+            bluetoothName = "",
+            tcpHost = ""
+        )
+        printerPreferences.save(cleared)
+        _printerConfig.value = cleared
+        emitSnackbar("Impresora desconectada.")
+    }
+
     fun refreshPairedPrinters() {
         _pairedPrinters.value = TicketPrinterManager.getPairedBluetoothPrinters(getApplication())
     }
@@ -1680,15 +1692,18 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                     clearCart()
                     emitSnackbar("${result.message} $sym")
 
-                    // Dependiente/Cajero ALWAYS prints the sale ticket; Admin follows optional auto-print setting
-                    val shouldPrint = !snapshot.isAdmin || _printerConfig.value.autoPrintOnSale
-                    if (shouldPrint) {
+                    // Auto-print sale ticket ONLY when a Bluetooth or Wi-Fi printer is connected/configured.
+                    // Never show a print error popup when no printer is connected.
+                    val cfg = _printerConfig.value
+                    val autoPrintAllowed = !snapshot.isAdmin || cfg.autoPrintOnSale
+                    val printerReady = TicketPrinterManager.isPrinterReadyForAutoPrint(getApplication(), cfg)
+                    if (autoPrintAllowed && printerReady) {
                         val formatted = TicketFormatter.formatSaleTicket(
                             settings = snapshot.settings,
                             ticket = ticketData,
-                            width = _printerConfig.value.paperWidthChars
+                            width = cfg.paperWidthChars
                         )
-                        val printRes = TicketPrinterManager.printTicket(getApplication(), _printerConfig.value, formatted)
+                        val printRes = TicketPrinterManager.printTicket(getApplication(), cfg, formatted)
                         if (printRes is PrintResult.Error) {
                             emitSnackbar(printRes.message, isError = true)
                         }

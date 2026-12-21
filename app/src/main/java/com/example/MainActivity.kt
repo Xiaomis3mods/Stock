@@ -300,6 +300,7 @@ private fun MercaditoApp(
 
     var showPosPrintMenu by remember { mutableStateOf(false) }
     var showPrinterSettings by remember { mutableStateOf(false) }
+    var initialPrinterMode by remember { mutableStateOf<com.example.printing.PrinterConnectionType?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -773,6 +774,27 @@ private fun MercaditoApp(
                                         onCreateP2pGroup = viewModel::createWifiDirectGroup,
                                         onConnectP2pPeer = viewModel::connectWifiDirectPeer,
                                         onDisconnectP2p = viewModel::disconnectWifiDirect,
+                                        printerConfig = printerConfig,
+                                        onConnectBluetoothPrinter = {
+                                            initialPrinterMode = com.example.printing.PrinterConnectionType.BLUETOOTH
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                                                !com.example.printing.TicketPrinterManager.hasBluetoothConnectPermission(context)
+                                            ) {
+                                                bluetoothPermissionLauncher.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+                                            } else {
+                                                viewModel.refreshPairedPrinters()
+                                            }
+                                            showPrinterSettings = true
+                                        },
+                                        onConnectWifiPrinter = {
+                                            initialPrinterMode = com.example.printing.PrinterConnectionType.NETWORK_TCP
+                                            showPrinterSettings = true
+                                        },
+                                        onTogglePrinterAutoPrint = { enabled ->
+                                            viewModel.updatePrinterConfig(printerConfig.copy(autoPrintOnSale = enabled))
+                                        },
+                                        onPrintTestTicket = viewModel::printTestTicket,
+                                        onDisconnectPrinter = viewModel::disconnectPrinter,
                                         onSaveBackup = viewModel::prepareBackupForSave,
                                         onShareBackup = viewModel::prepareBackupForShare,
                                         onImportBackup = {
@@ -909,6 +931,7 @@ private fun MercaditoApp(
             onPrintDailySalesTicket = { viewModel.printDailySalesTicket(state.todayKey) },
             onPrintDailySalesPdf = { viewModel.generateDailyReportPdf(shareAfter = true) },
             onOpenPrinterSettings = {
+                initialPrinterMode = null
                 viewModel.refreshPairedPrinters()
                 showPrinterSettings = true
             }
@@ -920,6 +943,7 @@ private fun MercaditoApp(
             isAdmin = isAdmin,
             currentConfig = printerConfig,
             pairedPrinters = pairedPrinters,
+            initialMode = initialPrinterMode,
             onRequestBluetoothPermissionAndRefresh = {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
                     !com.example.printing.TicketPrinterManager.hasBluetoothConnectPermission(context)
@@ -934,7 +958,10 @@ private fun MercaditoApp(
                 viewModel.updatePrinterConfig(cfg)
                 viewModel.printTestTicket()
             },
-            onDismiss = { showPrinterSettings = false }
+            onDismiss = {
+                showPrinterSettings = false
+                initialPrinterMode = null
+            }
         )
     }
 

@@ -26,6 +26,13 @@ data class PrinterConfig(
     val paperWidthChars: Int = 32, // 32 = 58mm, 48 = 80mm
     val autoPrintOnSale: Boolean = true
 ) {
+    val isPrinterConfigured: Boolean
+        get() = when (connectionType) {
+            PrinterConnectionType.BLUETOOTH -> bluetoothAddress.isNotBlank()
+            PrinterConnectionType.NETWORK_TCP -> tcpHost.isNotBlank()
+            PrinterConnectionType.SYSTEM_PRINT -> false
+        }
+
     val summaryLabel: String
         get() = when (connectionType) {
             PrinterConnectionType.SYSTEM_PRINT -> "Sistema Android (${if (paperWidthChars >= 42) "80mm" else "58mm"})"

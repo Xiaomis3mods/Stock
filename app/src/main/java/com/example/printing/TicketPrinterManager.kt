@@ -52,6 +52,29 @@ object TicketPrinterManager {
         }
     }
 
+    /**
+     * Returns true only when a real thermal printer is configured and ready for automatic printing on sale.
+     * Prevents unwanted print-error popups when no Bluetooth or Wi-Fi printer is connected.
+     */
+    @SuppressLint("MissingPermission")
+    fun isPrinterReadyForAutoPrint(context: Context, config: PrinterConfig): Boolean {
+        return when (config.connectionType) {
+            PrinterConnectionType.BLUETOOTH -> {
+                if (config.bluetoothAddress.isBlank() || !hasBluetoothConnectPermission(context)) {
+                    false
+                } else {
+                    val adapter = runCatching {
+                        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                        bm?.adapter ?: @Suppress("DEPRECATION") BluetoothAdapter.getDefaultAdapter()
+                    }.getOrNull()
+                    adapter?.isEnabled == true
+                }
+            }
+            PrinterConnectionType.NETWORK_TCP -> config.tcpHost.isNotBlank()
+            PrinterConnectionType.SYSTEM_PRINT -> false
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun getPairedBluetoothPrinters(context: Context): List<PairedBluetoothPrinter> {
         if (!hasBluetoothConnectPermission(context)) return emptyList()

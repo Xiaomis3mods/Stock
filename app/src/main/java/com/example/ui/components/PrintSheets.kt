@@ -293,16 +293,178 @@ private fun PrintActionRow(
 }
 
 @Composable
+fun PrinterSettingsCard(
+    isAdmin: Boolean,
+    printerConfig: PrinterConfig,
+    onConnectBluetooth: () -> Unit,
+    onConnectWifi: () -> Unit,
+    onToggleAutoPrint: (Boolean) -> Unit,
+    onPrintTest: () -> Unit,
+    onDisconnectPrinter: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = MercaditoTokens.colors
+    val isConnected = printerConfig.isPrinterConfigured
+
+    MarketCard(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isConnected) ext.positiveContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = when (printerConfig.connectionType) {
+                                PrinterConnectionType.BLUETOOTH -> if (isConnected) Icons.Outlined.Bluetooth else Icons.Outlined.Print
+                                PrinterConnectionType.NETWORK_TCP -> if (isConnected) Icons.Outlined.Wifi else Icons.Outlined.Print
+                                PrinterConnectionType.SYSTEM_PRINT -> Icons.Outlined.Print
+                            },
+                            contentDescription = null,
+                            tint = if (isConnected) ext.positive else ext.mutedText,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Impresora de tickets",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = when {
+                            printerConfig.connectionType == PrinterConnectionType.BLUETOOTH && isConnected ->
+                                "Bluetooth: ${printerConfig.bluetoothName.ifBlank { printerConfig.bluetoothAddress }}"
+                            printerConfig.connectionType == PrinterConnectionType.NETWORK_TCP && isConnected ->
+                                "WiFi: ${printerConfig.tcpHost}:${printerConfig.tcpPort}"
+                            else -> "Sin impresora conectada"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isConnected) ext.positive else ext.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Text(
+                text = "Conecta una impresora térmica por Bluetooth o WiFi (TCP 9100). Al cobrar solo imprimirá o avisará si hay una impresora conectada.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.mutedText
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onConnectBluetooth,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("settings_printer_bluetooth_btn")
+                ) {
+                    Icon(Icons.Outlined.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Bluetooth", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onConnectWifi,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("settings_printer_wifi_btn")
+                ) {
+                    Icon(Icons.Outlined.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("WiFi IP", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            if (isConnected) {
+                if (isAdmin) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Imprimir ticket al cobrar",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Ancho: ${if (printerConfig.paperWidthChars >= 42) "80 mm" else "58 mm"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.mutedText
+                            )
+                        }
+                        Switch(
+                            checked = printerConfig.autoPrintOnSale,
+                            onCheckedChange = onToggleAutoPrint
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onPrintTest,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_printer_test_btn")
+                    ) {
+                        Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Prueba", maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = onDisconnectPrinter,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("settings_printer_disconnect_btn")
+                    ) {
+                        Text("Desconectar", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun PrinterSettingsDialog(
     isAdmin: Boolean,
     currentConfig: PrinterConfig,
     pairedPrinters: List<PairedBluetoothPrinter>,
+    initialMode: PrinterConnectionType? = null,
     onRequestBluetoothPermissionAndRefresh: () -> Unit,
     onSave: (PrinterConfig) -> Unit,
     onPrintTest: (PrinterConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var mode by remember(currentConfig) { mutableStateOf(currentConfig.connectionType) }
+    var mode by remember(currentConfig, initialMode) { mutableStateOf(initialMode ?: currentConfig.connectionType) }
     var btAddress by remember(currentConfig) { mutableStateOf(currentConfig.bluetoothAddress) }
     var btName by remember(currentConfig) { mutableStateOf(currentConfig.bluetoothName) }
     var tcpHost by remember(currentConfig) { mutableStateOf(currentConfig.tcpHost) }

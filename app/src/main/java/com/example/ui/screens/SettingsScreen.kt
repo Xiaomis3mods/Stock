@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.MarketCatalog
 import com.example.data.ThemeMode
+import com.example.printing.PrinterConfig
 import com.example.sync.DirectLinkUiState
 import com.example.sync.DiscoveredPeer
 import com.example.sync.SyncUiState
@@ -63,6 +64,7 @@ import com.example.ui.MercaditoUiState
 import com.example.ui.components.LicenseStatusCard
 import com.example.ui.components.LocalWifiSyncCard
 import com.example.ui.components.MarketCard
+import com.example.ui.components.PrinterSettingsCard
 import com.example.ui.theme.MercaditoTokens
 
 @Composable
@@ -87,6 +89,12 @@ fun SettingsScreen(
     onCreateP2pGroup: () -> Unit = {},
     onConnectP2pPeer: (String) -> Unit = {},
     onDisconnectP2p: () -> Unit = {},
+    printerConfig: PrinterConfig = PrinterConfig(),
+    onConnectBluetoothPrinter: () -> Unit = {},
+    onConnectWifiPrinter: () -> Unit = {},
+    onTogglePrinterAutoPrint: (Boolean) -> Unit = {},
+    onPrintTestTicket: () -> Unit = {},
+    onDisconnectPrinter: () -> Unit = {},
     onSaveBackup: () -> Unit,
     onShareBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -215,6 +223,15 @@ fun SettingsScreen(
                                 onConnectP2pPeer = onConnectP2pPeer,
                                 onDisconnectP2p = onDisconnectP2p
                             )
+                            PrinterSettingsCard(
+                                isAdmin = state.isAdmin,
+                                printerConfig = printerConfig,
+                                onConnectBluetooth = onConnectBluetoothPrinter,
+                                onConnectWifi = onConnectWifiPrinter,
+                                onToggleAutoPrint = onTogglePrinterAutoPrint,
+                                onPrintTest = onPrintTestTicket,
+                                onDisconnectPrinter = onDisconnectPrinter
+                            )
                             BackupRestoreCard(
                                 productCount = state.overview.productCount,
                                 categoryCount = state.categoryNames.size,
@@ -256,6 +273,17 @@ fun SettingsScreen(
                         onCreateP2pGroup = onCreateP2pGroup,
                         onConnectP2pPeer = onConnectP2pPeer,
                         onDisconnectP2p = onDisconnectP2p
+                    )
+                }
+                item {
+                    PrinterSettingsCard(
+                        isAdmin = state.isAdmin,
+                        printerConfig = printerConfig,
+                        onConnectBluetooth = onConnectBluetoothPrinter,
+                        onConnectWifi = onConnectWifiPrinter,
+                        onToggleAutoPrint = onTogglePrinterAutoPrint,
+                        onPrintTest = onPrintTestTicket,
+                        onDisconnectPrinter = onDisconnectPrinter
                     )
                 }
                 item {
@@ -565,7 +593,7 @@ private fun PrivacyInfoCard() {
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 5.0.",
+                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 6.0.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                 )
