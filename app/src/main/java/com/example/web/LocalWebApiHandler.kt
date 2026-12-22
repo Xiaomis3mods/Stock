@@ -68,7 +68,7 @@ class LocalWebApiHandler(
 
         if (path == "/api/logout" && method == "POST") {
             server.invalidateSession(session.token)
-            val clearCookie = "${LocalWebServerManager.PHOTO_COOKIE_NAME}=; Path=/api/photos; Max-Age=0; HttpOnly; SameSite=Strict"
+            val clearCookie = "${LocalWebServerManager.PHOTO_COOKIE_NAME}=; Path=/api/photos; Max-Age=0; HttpOnly; SameSite=Lax"
             return HttpResponse.json(200, JSONObject().put("ok", true), mapOf("Set-Cookie" to clearCookie))
         }
 
@@ -186,7 +186,7 @@ class LocalWebApiHandler(
         return result.fold(
             onSuccess = { user ->
                 val session = server.createSession(user.id, user.username, user.displayName, user.role)
-                val cookieVal = "${LocalWebServerManager.PHOTO_COOKIE_NAME}=${session.token}; Path=/api/photos; Max-Age=86400; HttpOnly; SameSite=Strict"
+                val cookieVal = "${LocalWebServerManager.PHOTO_COOKIE_NAME}=${session.token}; Path=/api/photos; Max-Age=86400; HttpOnly; SameSite=Lax"
                 val resp = JSONObject()
                     .put("token", session.token)
                     .put(

@@ -17,6 +17,7 @@
     loginSelectedUser: "",
     loginShowPassword: false,
     loginError: "",
+    loginLoading: true,
     // POS UI state
     cart: {},
     cartDiscount: 0,
@@ -136,16 +137,33 @@
     return v.toFixed(2).replace(/\.?0+$/, "");
   }
 
+  function pad2(n) {
+    const s = String(n);
+    return s.length < 2 ? "0" + s : s;
+  }
+
+  function closestEl(el, selector) {
+    if (!el) return null;
+    if (el.closest) return el.closest(selector);
+    let node = el;
+    const matchFn = node.matches || node.msMatchesSelector || node.webkitMatchesSelector;
+    while (node && node.nodeType === 1) {
+      if (matchFn && matchFn.call(node, selector)) return node;
+      node = node.parentElement || node.parentNode;
+    }
+    return null;
+  }
+
   function fmtTime(ts) {
     if (!ts) return "—";
     const d = new Date(ts);
-    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   }
 
   function fmtDateTime(ts) {
     if (!ts) return "—";
     const d = new Date(ts);
-    return String(d.getDate()).padStart(2, "0") + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" + d.getFullYear() + " " + fmtTime(ts);
+    return pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1) + "/" + d.getFullYear() + " " + fmtTime(ts);
   }
 
   function fmtRemaining(ms) {
@@ -157,8 +175,8 @@
     const m = Math.floor((s % 3600) / 60);
     const sec = s % 60;
     if (d > 0) return d + "d " + h + "h " + m + "m";
-    if (h > 0) return h + "h " + m + "m " + String(sec).padStart(2, "0") + "s";
-    if (m > 0) return m + "m " + String(sec).padStart(2, "0") + "s";
+    if (h > 0) return h + "h " + m + "m " + pad2(sec) + "s";
+    if (m > 0) return m + "m " + pad2(sec) + "s";
     return sec + "s";
   }
 
@@ -166,7 +184,7 @@
     const parts = String(key || "").split("-");
     const d = parts.length === 3 ? new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) : new Date();
     d.setDate(d.getDate() + delta);
-    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
   }
 
   function applyTheme(mode) {
@@ -178,21 +196,40 @@
     themeMeta.forEach(m => m.setAttribute("content", dark ? "#091322" : "#0F2C59"));
   }
 
-  /* Material ripple feedback */
-  document.addEventListener("pointerdown", (e) => {
-    const target = e.target.closest(".btn, .prod-tile, .qa-tile, .chip, .rail-btn, .fab-extended, .seg-btn, .user-chip, .pos-mobile-bar");
+  /* Global safety net so older browsers never get stuck on a blank screen */
+  window.addEventListener("error", (ev) => {
+    const appEl = document.getElementById("app");
+    if (appEl && !appEl.children.length) {
+      appEl.innerHTML = '<div class="login-shell"><div class="login-card" style="text-align:center">' +
+        '<h2 class="login-title">No se pudo cargar Mercadito</h2>' +
+        '<p class="login-sub">' + esc((ev && ev.message) || "Error de compatibilidad en el navegador.") + '</p>' +
+        '<button type="button" class="btn btn-primary btn-block" onclick="location.reload()">Reintentar</button>' +
+        '</div></div>';
+    }
+  });
+
+  /* Material ripple feedback (PointerEvent with touch/mouse fallback for older Safari/WebViews) */
+  function spawnRipple(e) {
+    const target = closestEl(e.target, ".btn, .prod-tile, .pos-cat-btn, .qa-tile, .chip, .rail-btn, .fab-extended, .seg-btn, .user-chip, .pos-mobile-bar");
     if (!target || target.disabled) return;
     target.classList.add("ripple-host");
     const rect = target.getBoundingClientRect();
     const size = Math.max(rect.width, rect.height);
+    const point = (e.touches && e.touches[0]) ? e.touches[0] : e;
     const rip = document.createElement("span");
     rip.className = "m3-ripple";
     rip.style.width = rip.style.height = size + "px";
-    rip.style.left = (e.clientX - rect.left - size / 2) + "px";
-    rip.style.top = (e.clientY - rect.top - size / 2) + "px";
+    rip.style.left = ((point.clientX || rect.left) - rect.left - size / 2) + "px";
+    rip.style.top = ((point.clientY || rect.top) - rect.top - size / 2) + "px";
     target.appendChild(rip);
-    setTimeout(() => rip.remove(), 540);
-  });
+    setTimeout(() => { if (rip.parentNode) rip.parentNode.removeChild(rip); }, 540);
+  }
+  if (window.PointerEvent) {
+    document.addEventListener("pointerdown", spawnRipple);
+  } else {
+    document.addEventListener("touchstart", spawnRipple, { passive: true });
+    document.addEventListener("mousedown", spawnRipple);
+  }
 
   /* Keyboard shortcuts for Windows, macOS, ChromeOS */
   document.addEventListener("keydown", (e) => {
@@ -218,6 +255,31 @@
     }, 3100);
   }
 
+  function xhrRequest(path, opts, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(opts.method || "GET", path, true);
+      xhr.timeout = timeoutMs;
+      Object.keys(opts.headers || {}).forEach(k => xhr.setRequestHeader(k, opts.headers[k]));
+      xhr.onload = () => {
+        const ct = xhr.getResponseHeader("Content-Type") || "";
+        resolve({
+          status: xhr.status,
+          ok: xhr.status >= 200 && xhr.status < 300,
+          contentType: ct,
+          text: () => Promise.resolve(xhr.responseText || ""),
+          json: () => {
+            try { return Promise.resolve(JSON.parse(xhr.responseText || "{}")); }
+            catch (e) { return Promise.reject(e); }
+          }
+        });
+      };
+      xhr.onerror = () => reject(new Error("Sin respuesta del teléfono"));
+      xhr.ontimeout = () => reject(new Error("Tiempo de espera agotado"));
+      xhr.send(opts.body !== undefined ? opts.body : null);
+    });
+  }
+
   async function api(path, options) {
     const opts = Object.assign({ method: "GET", headers: {} }, options || {});
     if (state.token) opts.headers["Authorization"] = "Bearer " + state.token;
@@ -226,21 +288,53 @@
       opts.body = JSON.stringify(opts.json);
       delete opts.json;
     }
-    const res = await fetch(path, opts);
+    const timeoutMs = opts.timeoutMs || 10000;
+    delete opts.timeoutMs;
+    let res;
+    if (typeof window.fetch === "function") {
+      let timerId = null;
+      let controller = null;
+      if (typeof window.AbortController === "function") {
+        controller = new AbortController();
+        opts.signal = controller.signal;
+        timerId = setTimeout(() => { try { controller.abort(); } catch (_e) {} }, timeoutMs);
+      }
+      try {
+        const fetchPromise = fetch(path, Object.assign({ cache: "no-store", credentials: "same-origin" }, opts));
+        const rawRes = controller ? await fetchPromise : await Promise.race([
+          fetchPromise,
+          new Promise((_, rej) => { timerId = setTimeout(() => rej(new Error("Tiempo de espera agotado")), timeoutMs); })
+        ]);
+        res = {
+          status: rawRes.status,
+          ok: rawRes.ok,
+          contentType: rawRes.headers.get("Content-Type") || "",
+          text: () => rawRes.text(),
+          json: () => rawRes.json()
+        };
+      } catch (err) {
+        if (err && err.name === "AbortError") throw new Error("Tiempo de espera agotado");
+        throw err;
+      } finally {
+        if (timerId) clearTimeout(timerId);
+      }
+    } else {
+      res = await xhrRequest(path, opts, timeoutMs);
+    }
     if (res.status === 401 && path !== "/api/login") {
       forceLogout("Tu sesión expiró. Vuelve a iniciar sesión.");
       throw new Error("Sesión expirada");
     }
-    const ct = res.headers.get("Content-Type") || "";
+    const ct = res.contentType || "";
     if (!res.ok) {
       let msg = "Error en la operación";
-      if (ct.includes("application/json")) {
+      if (ct.indexOf("application/json") >= 0) {
         const err = await res.json().catch(() => ({}));
         if (err.error) msg = err.error;
       }
       throw new Error(msg);
     }
-    if (ct.includes("application/json")) return await res.json();
+    if (ct.indexOf("application/json") >= 0) return await res.json();
     return await res.text();
   }
 
@@ -265,8 +359,9 @@
   }
 
   async function loadLoginInfo() {
+    state.loginLoading = true;
     try {
-      const info = await api("/api/login-users");
+      const info = await api("/api/login-users", { timeoutMs: 8000 });
       state.loginInfo = info;
       applyTheme(info.themeMode || "SYSTEM");
       document.title = (info.businessName || "Mercadito") + " · Web Local";
@@ -276,6 +371,8 @@
       state.online = true;
     } catch (_e) {
       state.online = false;
+    } finally {
+      state.loginLoading = false;
     }
     render();
   }
@@ -491,14 +588,21 @@
       (state.loginError ? '<p style="color:var(--error);font-size:13px;font-weight:700;margin:2px 0 10px">' + esc(state.loginError) + '</p>' : '') +
       '<button type="submit" class="btn btn-primary btn-block">' + ICONS.login + '<span>Entrar a Mercadito</span></button>' +
       '</form>' +
-      '<div style="margin-top:14px;display:flex;justify-content:center">' +
+      '<div style="margin-top:14px;display:flex;flex-direction:column;align-items:center;gap:8px">' +
       '<span class="live-pill' + (state.online ? "" : " offline") + '">' +
       '<span class="live-dot' + (state.online ? "" : " offline") + '"></span>' +
-      (state.online ? "Conectado por WiFi local" : "Sin conexión con el teléfono") +
-      '</span></div></div></div>';
+      (state.loginLoading ? "Conectando con Mercadito…" : (state.online ? "Conectado por WiFi local" : "Sin conexión con el teléfono")) +
+      '</span>' +
+      (!state.online && !state.loginLoading ? (
+        '<button type="button" class="btn btn-outline btn-sm" id="login-retry-btn">Reintentar conexión</button>' +
+        '<p class="tiny" style="text-align:center;margin:0">Verifica que este dispositivo esté en el mismo WiFi o Hotspot del teléfono y que la dirección empiece por <strong>http://</strong>.</p>'
+      ) : '') +
+      '</div></div></div>';
   }
 
   function bindLogin() {
+    const retryBtn = document.getElementById("login-retry-btn");
+    if (retryBtn) retryBtn.onclick = () => { loadLoginInfo(); };
     document.querySelectorAll("[data-pick-user]").forEach(btn => {
       btn.onclick = () => {
         state.loginSelectedUser = btn.getAttribute("data-pick-user");
@@ -647,6 +751,15 @@
       '<div class="pos-cart-lines">' + linesHtml + '</div>' +
       '<div class="pos-cart-footer">' + footerHtml + '</div></aside>';
 
+    const catsPaneHtml = '<aside class="pos-cats-pane" aria-label="Categorías">' +
+      '<div class="pos-cats-title">CATEGORÍAS</div>' +
+      '<div class="pos-cats-list">' +
+      categories.map(c =>
+        '<button type="button" class="pos-cat-btn' + (state.posCategory === c ? " active" : "") + '" data-pos-cat="' + esc(c) + '" title="' + esc(c) + '">' +
+        '<span>' + esc(c) + '</span></button>'
+      ).join("") +
+      '</div></aside>';
+
     const mobileHeaderHtml = '<div class="pos-mobile-header">' +
       '<div class="row-between">' +
       '<div style="min-width:0;flex:1">' +
@@ -664,7 +777,7 @@
       '<div class="search-box">' + ICONS.search + '<input class="input" id="pos-search" placeholder="Buscar producto..." value="' + esc(state.posSearch) + '"/></div>' +
       '<button type="button" class="btn btn-outline" id="pos-sort-btn" title="Ordenar">' + ICONS.sort + '<span>' + (state.posSortByPrice ? "Precio ↑" : "A–Z") + '</span></button>' +
       '</div>' +
-      '<div class="chip-row">' +
+      '<div class="chip-row pos-cats-mobile">' +
       categories.map(c => '<button type="button" class="chip' + (state.posCategory === c ? " active" : "") + '" data-pos-cat="' + esc(c) + '">' + esc(c) + '</button>').join("") +
       '</div>' +
       (!isOpen ? '<div class="closed-banner"><div class="row" style="gap:8px;min-width:0">' + ICONS.lockOpen + '<span><strong>Caja cerrada.</strong> Abre la caja para vender.</span></div><button type="button" class="btn btn-positive btn-sm" id="pos-banner-open">Abrir Caja</button></div>' : '') +
@@ -682,7 +795,7 @@
             '<span class="stock-pill ' + stockClass + '">' + (p.stock <= 0 ? "Agotado" : fmtQty(p.stock) + " " + esc(p.unit)) + '</span>' +
             '<div><div class="prod-tile-name">' + esc(p.name) + '</div>' +
             '<div class="prod-tile-cat">' + esc(p.category) + '</div></div></div>' +
-            '<div class="prod-tile-footer"><span>' + fmtMoney(p.salePrice) + '</span><span>/' + esc(p.unit) + '</span></div></button>';
+            '<div class="prod-tile-footer"><span class="prod-tile-price">' + fmtMoney(p.salePrice) + '</span><span class="prod-tile-unit">/' + esc(p.unit) + '</span></div></button>';
         }).join("")
       ) + '</div></section>';
 
@@ -692,7 +805,7 @@
       '<strong>' + fmtMoney(total) + '</strong></div></div>' +
       '<span class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#FFFFFF;pointer-events:none">Ver ticket</span></div>';
 
-    return '<div class="pos-layout">' + cartPaneHtml + catalogHtml + mobileBarHtml + '</div>';
+    return '<div class="pos-layout">' + cartPaneHtml + catsPaneHtml + catalogHtml + mobileBarHtml + '</div>';
   }
 
   function bindCartHandlers(container, prefix) {
@@ -732,7 +845,8 @@
     const payToggle = container.querySelector("#" + prefix + "pos-pay-toggle");
     if (payToggle) payToggle.onclick = () => {
       state.payExpanded = !state.payExpanded;
-      payToggle.closest(".pay-collapse").classList.toggle("open", state.payExpanded);
+      const payWrap = closestEl(payToggle, ".pay-collapse");
+      if (payWrap) payWrap.classList.toggle("open", state.payExpanded);
     };
     container.querySelectorAll("[data-pay]").forEach(b => {
       b.onclick = () => {
@@ -789,7 +903,7 @@
     openModal(
       '<div class="row-between" style="margin-bottom:10px"><h3 class="modal-title" style="margin:0">' + ICONS.cart + ' Ticket actual</h3>' +
       '<button type="button" class="btn btn-outline btn-icon" style="width:38px;min-width:38px;min-height:38px" id="sh-close">' + ICONS.close + '</button></div>' +
-      '<div class="stack" style="gap:8px;max-height:42dvh;overflow-y:auto;margin-bottom:12px">' + linesHtml + '</div>' +
+      '<div class="stack" style="gap:8px;max-height:42vh;max-height:42dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;margin-bottom:12px">' + linesHtml + '</div>' +
       '<div class="stack" style="gap:8px">' + footerHtml + '</div>',
       (root) => {
         root.querySelector("#sh-close").onclick = () => { closeModal(); render(); };

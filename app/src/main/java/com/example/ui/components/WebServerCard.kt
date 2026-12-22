@@ -169,7 +169,11 @@ fun LocalWebServerCard(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Dirección para el navegador",
+                                        text = if (webState.primaryLabel.isNotBlank()) {
+                                            "Dirección para el navegador (${webState.primaryLabel})"
+                                        } else {
+                                            "Dirección para el navegador"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ext.mutedText
                                     )
@@ -196,12 +200,63 @@ fun LocalWebServerCard(
                             }
                         }
 
-                        if (webState.alternateIps.isNotEmpty()) {
-                            Text(
-                                text = "Direcciones alternas: " + webState.alternateIps.joinToString(", ") { "http://$it:${webState.port}" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ext.mutedText
-                            )
+                        val altEntries = webState.ipEntries.drop(1)
+                        if (altEntries.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Otras direcciones disponibles (si no carga en otro equipo):",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText
+                                )
+                                altEntries.forEach { entry ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        border = BorderStroke(1.dp, ext.cardBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = entry.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ext.mutedText
+                                                )
+                                                Text(
+                                                    text = entry.url,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("Mercadito Web URL", entry.url))
+                                                    onCopyFeedback("Dirección copiada: ${entry.url}")
+                                                }
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.ContentCopy,
+                                                    contentDescription = "Copiar ${entry.url}",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         Row(
@@ -253,6 +308,12 @@ fun LocalWebServerCard(
                                 )
                             }
                         }
+
+                        Text(
+                            text = "Si la tablet u otro navegador se queda cargando: verifica que ambos estén en la misma red WiFi (escribe http:// delante). Si el router aísla dispositivos, activa el Hotspot de este teléfono y conecta el otro equipo allí.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.mutedText
+                        )
                     } else {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
