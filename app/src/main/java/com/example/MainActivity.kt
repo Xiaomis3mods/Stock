@@ -256,6 +256,7 @@ private fun MercaditoApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
     val directSyncState by viewModel.directSyncState.collectAsStateWithLifecycle()
+    val webServerState by viewModel.webServerState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val busyLabel by viewModel.busyLabel.collectAsStateWithLifecycle()
 
@@ -812,7 +813,11 @@ private fun MercaditoApp(
                                             onClearMovements = viewModel::clearAllMovements,
                                             onResetAllData = viewModel::resetAllData,
                                             onVerifyMasterPassword = viewModel::verifyAdminPassword,
-                                            onRenewLicenseWithMasterKey = viewModel::renewLicenseWithMasterKey
+                                            onRenewLicenseWithMasterKey = viewModel::renewLicenseWithMasterKey,
+                                            webServerState = webServerState,
+                                            onToggleWebServer = viewModel::setWebServerEnabled,
+                                            onRefreshWebServerIp = viewModel::refreshWebServerIp,
+                                            onShowMessage = { msg -> viewModel.notifyMessage(msg) }
                                         )
                                         1 -> UsersScreen(
                                             state = state,

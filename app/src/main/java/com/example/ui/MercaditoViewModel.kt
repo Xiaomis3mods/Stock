@@ -42,6 +42,9 @@ import com.example.sync.LocalWifiSyncManager
 import com.example.sync.SyncUiState
 import com.example.sync.WifiDirectAndHotspotManager
 import com.example.util.FormatUtils
+import com.example.web.LocalWebApiHandler
+import com.example.web.LocalWebServerManager
+import com.example.web.WebServerUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -233,6 +236,25 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val directSyncState: StateFlow<DirectLinkUiState> = directSyncManager.state
 
+    private var webServerManagerRef: LocalWebServerManager? = null
+    private val webApiHandler: LocalWebApiHandler = LocalWebApiHandler(
+        context = application,
+        repository = repository,
+        settingsRepository = settingsRepository,
+        onDataMutated = { notifyWifiPeers ->
+            webServerManagerRef?.bumpDataVersion()
+            if (notifyWifiPeers) syncManager.notifyLocalDataChanged()
+        }
+    )
+    private val webServerManager: LocalWebServerManager = LocalWebServerManager(
+        context = application,
+        apiHandler = webApiHandler,
+        onEventMessage = { message, isError ->
+            emitSnackbar(message, isError)
+        }
+    ).also { webServerManagerRef = it }
+    val webServerState: StateFlow<WebServerUiState> = webServerManager.state
+
     private val _selectedDateKey = MutableStateFlow(MarketRepository.todayDateKey())
     private val _searchQuery = MutableStateFlow("")
     private val _selectedCategory = MutableStateFlow("Todas")
@@ -330,34 +352,64 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                 _allMovementsSnapshot.value = list
             }
         }
-        // Broadcast local data changes in real time to paired WiFi LAN devices
+        // Broadcast local data changes in real time to paired WiFi LAN devices & local web clients
         viewModelScope.launch {
-            repository.products.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.products.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
         }
         viewModelScope.launch {
-            repository.categories.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.categories.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
         }
         viewModelScope.launch {
-            repository.units.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.units.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
         }
         viewModelScope.launch {
-            repository.allMovements.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.allMovements.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
         }
         viewModelScope.launch {
-            repository.users.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.users.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
         }
         viewModelScope.launch {
-            repository.cashClosures.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.cashClosures.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
         }
         viewModelScope.launch {
-            repository.cashRegisterSessions.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.cashRegisterSessions.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
         }
         viewModelScope.launch {
-            repository.tombstones.drop(1).collect { syncManager.notifyLocalDataChanged() }
+            repository.tombstones.drop(1).collect {
+                webServerManager.bumpDataVersion()
+                syncManager.notifyLocalDataChanged()
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.settings.drop(1).collect {
+                webServerManager.bumpDataVersion()
+            }
         }
     }
 
     override fun onCleared() {
+        webServerManager.shutdown()
         directSyncManager.shutdown()
         syncManager.shutdown()
         super.onCleared()
@@ -631,6 +683,15 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     fun disconnectWifiDirect() {
         if (!requireAdmin()) return
         directSyncManager.disconnectP2p()
+    }
+
+    fun setWebServerEnabled(enabled: Boolean) {
+        if (!requireAdmin()) return
+        webServerManager.setEnabled(enabled)
+    }
+
+    fun refreshWebServerIp() {
+        webServerManager.refreshLocalIp()
     }
 
     fun completeInitialSetupWithAdmin(

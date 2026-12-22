@@ -65,11 +65,13 @@ import com.example.sync.DiscoveredPeer
 import com.example.sync.SyncUiState
 import com.example.ui.MercaditoUiState
 import com.example.ui.components.LicenseStatusCard
+import com.example.ui.components.LocalWebServerCard
 import com.example.ui.components.LocalWifiSyncCard
 import com.example.ui.components.MarketCard
 import com.example.ui.components.PrinterSettingsCard
 import com.example.ui.components.RenewLicenseDialog
 import com.example.ui.theme.MercaditoTokens
+import com.example.web.WebServerUiState
 
 @Composable
 fun SettingsScreen(
@@ -106,6 +108,10 @@ fun SettingsScreen(
     onResetAllData: () -> Unit,
     onVerifyMasterPassword: (String) -> Boolean = { false },
     onRenewLicenseWithMasterKey: (String, LicensePlan) -> Boolean = { _, _ -> false },
+    webServerState: WebServerUiState = WebServerUiState(),
+    onToggleWebServer: (Boolean) -> Unit = {},
+    onRefreshWebServerIp: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = MercaditoTokens.colors
@@ -240,6 +246,12 @@ fun SettingsScreen(
                                 onConnectP2pPeer = onConnectP2pPeer,
                                 onDisconnectP2p = onDisconnectP2p
                             )
+                            LocalWebServerCard(
+                                webState = webServerState,
+                                onToggleEnabled = onToggleWebServer,
+                                onRefreshIp = onRefreshWebServerIp,
+                                onCopyFeedback = onShowMessage
+                            )
                             PrinterSettingsCard(
                                 isAdmin = state.isAdmin,
                                 printerConfig = printerConfig,
@@ -291,6 +303,14 @@ fun SettingsScreen(
                         onCreateP2pGroup = onCreateP2pGroup,
                         onConnectP2pPeer = onConnectP2pPeer,
                         onDisconnectP2p = onDisconnectP2p
+                    )
+                }
+                item {
+                    LocalWebServerCard(
+                        webState = webServerState,
+                        onToggleEnabled = onToggleWebServer,
+                        onRefreshIp = onRefreshWebServerIp,
+                        onCopyFeedback = onShowMessage
                     )
                 }
                 item {
@@ -618,7 +638,7 @@ private fun PrivacyInfoCard() {
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 8.0.",
+                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 9.0.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                 )

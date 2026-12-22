@@ -560,39 +560,37 @@ fun PosScreen(
                             )
                         }
                     }
-                    if (!isAdmin) {
-                        Surface(
-                            onClick = {
-                                if (cartLines.isNotEmpty()) showLogoutDialog = true else onLogout()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = ext.cardSurface,
-                            border = BorderStroke(1.dp, ext.cardBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("pos_logout_button")
+                    Surface(
+                        onClick = {
+                            if (cartLines.isNotEmpty()) showLogoutDialog = true else onLogout()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.cardSurface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("pos_logout_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 6.dp)
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = "Salir",
-                                    tint = ext.mutedText,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Salir",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ext.mutedText,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = "Salir",
+                                tint = ext.mutedText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Salir",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.mutedText,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -717,19 +715,17 @@ fun PosScreen(
                                     )
                                 }
                             }
-                            if (!isAdmin) {
-                                IconButton(
-                                    onClick = {
-                                        if (cartLines.isNotEmpty()) showLogoutDialog = true else onLogout()
-                                    },
-                                    modifier = Modifier.testTag("pos_logout_button")
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.Logout,
-                                        contentDescription = "Cambiar usuario / Salir",
-                                        tint = ext.mutedText
-                                    )
-                                }
+                            IconButton(
+                                onClick = {
+                                    if (cartLines.isNotEmpty()) showLogoutDialog = true else onLogout()
+                                },
+                                modifier = Modifier.testTag("pos_logout_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = "Cambiar usuario / Salir",
+                                    tint = ext.mutedText
+                                )
                             }
                         }
                     }
