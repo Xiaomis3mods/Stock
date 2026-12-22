@@ -103,6 +103,7 @@ class LocalWifiSyncManager(
     private var reconnectJob: Job? = null
     private var debouncedPushJob: Job? = null
     private var scanTimeoutJob: Job? = null
+    private var directBeaconJob: Job? = null
 
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
@@ -245,39 +246,98 @@ class LocalWifiSyncManager(
 
     /**
      * Triggered when a direct Hotspot or Wi-Fi Direct (P2P) link is established.
-     * Immediately refreshes the local IP and discovers/reconnects the peer over the direct subnet.
+     * Immediately refreshes the local IP, broadcasts on the direct subnet, and discovers/syncs peers.
      */
     fun onDirectLinkEstablished(peerOrHostIp: String, isHost: Boolean) {
         if (!_state.value.enabled) return
         if (!_state.value.isRunning) {
             startInternal()
         }
-        scope.launch {
+        val cleanTarget = normalizeHostAddress(peerOrHostIp)
+        directBeaconJob?.cancel()
+        directBeaconJob = scope.launch {
             val localIps = collectLocalLanIpv4Addresses()
-            val displayIp = localIps.firstOrNull().orEmpty().ifBlank { peerOrHostIp }
+            val displayIp = localIps.firstOrNull().orEmpty().ifBlank { cleanTarget }
             _state.update { it.copy(localIp = displayIp, lastError = null) }
             registerNsdService()
-            sendUdpBeacon()
 
-            if (!isHost && peerOrHostIp.isNotBlank()) {
-                var probe = probeTcpHost(peerOrHostIp, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 2_500)
-                if (probe == null) {
-                    delay(1_500L)
-                    probe = probeTcpHost(peerOrHostIp, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 2_500)
+            // Continuous short beacon burst so peers that finish associating seconds later discover us immediately
+            val beaconBurstJob = launch {
+                repeat(10) {
+                    if (!isActive) return@launch
+                    sendUdpBeacon()
+                    delay(2_500L)
                 }
-                if (probe != null) {
-                    val existing = _state.value.pairedPeers.firstOrNull { it.deviceId == probe.deviceId }
-                    if (existing != null) {
-                        pushSnapshotToPeer(existing.copy(lastHost = probe.host, lastPort = probe.port), wantReply = true)
-                    } else {
-                        onEventMessage("Anfitrión directo detectado (${probe.businessName}). Pulsa 'Conectar' para vincular.", false)
+            }
+
+            if (!isHost) {
+                val targetHosts = buildList {
+                    if (cleanTarget.isNotBlank()) add(cleanTarget)
+                    if ("192.168.49.1" !in this) add("192.168.49.1")
+                }
+                var foundPeer: DiscoveredPeer? = null
+                for (attempt in 1..5) {
+                    if (!isActive || foundPeer != null) break
+                    for (host in targetHosts) {
+                        val probe = probeTcpHost(host, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 2_500)
+                        if (probe != null) {
+                            foundPeer = probe
+                            break
+                        }
+                    }
+                    if (foundPeer == null && attempt < 5) {
+                        delay(1_500L)
                     }
                 }
+                if (foundPeer != null) {
+                    val existing = _state.value.pairedPeers.firstOrNull { it.deviceId == foundPeer.deviceId }
+                    if (existing != null) {
+                        val updated = existing.copy(lastHost = foundPeer.host, lastPort = foundPeer.port)
+                        upsertPairedPeer(updated)
+                        val synced = pushSnapshotToPeer(updated, wantReply = true)
+                        if (synced) {
+                            onEventMessage("Sincronizado por conexión directa con \"${foundPeer.businessName}\".", false)
+                        }
+                    } else {
+                        onEventMessage(
+                            "Anfitrión directo detectado (${foundPeer.businessName} · ${foundPeer.host}). Pulsa 'Conectar' para vincular.",
+                            false
+                        )
+                    }
+                } else {
+                    // Fallback subnet sweep in case Hotspot gateway IP is non-standard
+                    val sweepIps = (collectLocalLanIpv4Addresses() + targetHosts).distinct()
+                    performTcpSubnetSweep(sweepIps)
+                }
             } else {
-                val sweepIps = (localIps + listOfNotNull(peerOrHostIp.takeIf { it.isNotBlank() })).distinct()
-                performTcpSubnetSweep(sweepIps)
+                // Host/Group Owner: sweep repeatedly so clients that join a few seconds later are discovered automatically
+                val sweepDelays = listOf(0L, 4_000L, 6_000L, 8_000L)
+                for (waitMs in sweepDelays) {
+                    if (!isActive) break
+                    if (waitMs > 0L) delay(waitMs)
+                    val refreshedIps = collectLocalLanIpv4Addresses()
+                    val bestIp = refreshedIps.firstOrNull().orEmpty().ifBlank { cleanTarget }
+                    if (bestIp.isNotBlank() && bestIp != _state.value.localIp) {
+                        _state.update { it.copy(localIp = bestIp) }
+                    }
+                    val sweepIps = (refreshedIps + listOfNotNull(cleanTarget.takeIf { it.isNotBlank() })).distinct()
+                    performTcpSubnetSweep(sweepIps)
+                    val peers = _state.value.pairedPeers
+                    peers.forEach { peer ->
+                        if (peer.deviceId in discoveredMap.keys && !connectedMap.containsKey(peer.deviceId)) {
+                            pushSnapshotToPeer(peer, wantReply = true)
+                        }
+                    }
+                }
             }
+
+            beaconBurstJob.join()
         }
+    }
+
+    fun stopDirectLinkSync() {
+        directBeaconJob?.cancel()
+        directBeaconJob = null
     }
 
     fun stopSmartScan() {
@@ -571,12 +631,25 @@ class LocalWifiSyncManager(
                 }
                 val peers = _state.value.pairedPeers
                 if (peers.isNotEmpty()) {
+                    val directGateways = collectDirectSubnetGateways()
                     peers.forEach { peer ->
                         val wasConnected = connectedMap.containsKey(peer.deviceId)
-                        val alive = pingPeer(peer)
+                        var activePeer = peer
+                        var alive = pingPeer(activePeer)
+                        if (!alive && directGateways.isNotEmpty()) {
+                            for (gateway in directGateways) {
+                                val probe = probeTcpHost(gateway, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 1_500)
+                                if (probe != null && probe.deviceId == peer.deviceId) {
+                                    activePeer = peer.copy(lastHost = probe.host, lastPort = probe.port)
+                                    upsertPairedPeer(activePeer)
+                                    alive = pingPeer(activePeer)
+                                    if (alive) break
+                                }
+                            }
+                        }
                         if (alive && !wasConnected) {
                             // Auto-reconnected! Exchange full snapshot bidirectionally
-                            pushSnapshotToPeer(peer, wantReply = true)
+                            pushSnapshotToPeer(activePeer, wantReply = true)
                         }
                     }
                     pruneConnectedPeers()
@@ -589,6 +662,8 @@ class LocalWifiSyncManager(
     private fun stopInternal() {
         scanTimeoutJob?.cancel()
         scanTimeoutJob = null
+        directBeaconJob?.cancel()
+        directBeaconJob = null
         debouncedPushJob?.cancel()
         debouncedPushJob = null
         beaconJob?.cancel()
@@ -951,13 +1026,17 @@ class LocalWifiSyncManager(
         }
 
         val wifiNetwork = findActiveWifiNetwork()
-        val socketAttempts: List<() -> Socket> = if (wifiNetwork != null) {
-            listOf(
+        val preferUnboundSocket = isDirectLinkHost(cleanHost)
+        val socketAttempts: List<() -> Socket> = when {
+            wifiNetwork == null -> listOf { Socket() }
+            preferUnboundSocket -> listOf(
+                { Socket() },
+                { wifiNetwork.socketFactory.createSocket() }
+            )
+            else -> listOf(
                 { wifiNetwork.socketFactory.createSocket() },
                 { Socket() }
             )
-        } else {
-            listOf { Socket() }
         }
 
         var lastError: Throwable? = null
@@ -1092,7 +1171,49 @@ class LocalWifiSyncManager(
                 }
             }
         }
+        // Explicitly include directed .255 broadcasts for all local LAN/AP/P2P subnets
+        collectLocalLanIpv4Addresses().forEach { ip ->
+            val lastDot = ip.lastIndexOf('.')
+            if (lastDot > 0) {
+                val bcast = ip.substring(0, lastDot + 1) + "255"
+                runCatching { results.add(InetAddress.getByName(bcast)) }
+            }
+        }
+        if (directBeaconJob?.isActive == true) {
+            runCatching { results.add(InetAddress.getByName("192.168.49.255")) }
+        }
         return results.toList()
+    }
+
+    private fun isDirectLinkHost(host: String): Boolean {
+        if (host.startsWith("192.168.49.")) return true
+        return collectDirectSubnetPrefixes().any { host.startsWith(it) }
+    }
+
+    private fun collectDirectSubnetPrefixes(): List<String> {
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching emptyList()
+            val directKeywords = listOf("p2p", "swlan", "softap", "ap")
+            val prefixes = mutableSetOf<String>()
+            for (nif in Collections.list(interfaces)) {
+                if (nif.isLoopback || !nif.isUp) continue
+                val name = nif.name.orEmpty().lowercase()
+                if (directKeywords.none { name.contains(it) }) continue
+                for (addr in Collections.list(nif.inetAddresses)) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress.orEmpty()
+                        val lastDot = ip.lastIndexOf('.')
+                        if (lastDot > 0) prefixes.add(ip.substring(0, lastDot + 1))
+                    }
+                }
+            }
+            prefixes.toList()
+        }.getOrDefault(emptyList())
+    }
+
+    private fun collectDirectSubnetGateways(): List<String> {
+        val prefixes = (collectDirectSubnetPrefixes() + listOf("192.168.49.")).distinct()
+        return prefixes.map { "${it}1" }
     }
 
     private suspend fun performTcpSubnetSweep(localIps: List<String>) {
@@ -1111,6 +1232,15 @@ class LocalWifiSyncManager(
             prefixes.addAll(listOf("192.168.49.", "192.168.43.", "192.168.137.", "172.20.10.", "192.168.1.", "192.168.0."))
         }
 
+        // Probe gateways (.1) first with a slightly longer timeout so hotspot/P2P owners respond quickly
+        val gatewayCandidates = prefixes.map { "${it}1" }.filter { it !in selfSet }.distinct()
+        coroutineScope {
+            gatewayCandidates.forEach { gatewayIp ->
+                if (!isActive) return@coroutineScope
+                probeTcpHost(gatewayIp, SyncProtocol.DEFAULT_TCP_PORT, connectTimeoutMs = 1_100)
+            }
+        }
+
         val candidates = buildList {
             // Probe previously paired IPs first
             _state.value.pairedPeers.forEach { p ->
@@ -1119,8 +1249,7 @@ class LocalWifiSyncManager(
                 }
             }
             prefixes.forEach { prefix ->
-                // Gateway (.1) first (very often the phone hosting the hotspot!)
-                for (hostNum in 1..254) {
+                for (hostNum in 2..254) {
                     val ip = "$prefix$hostNum"
                     if (ip !in selfSet) {
                         add(ip to SyncProtocol.DEFAULT_TCP_PORT)
@@ -1136,7 +1265,7 @@ class LocalWifiSyncManager(
                     if (!isActive) return@async
                     semaphore.withPermit {
                         if (!isActive) return@withPermit
-                        probeTcpHost(host, port, connectTimeoutMs = 350)
+                        probeTcpHost(host, port, connectTimeoutMs = 550)
                     }
                 }
             }.awaitAll()
@@ -1144,7 +1273,8 @@ class LocalWifiSyncManager(
     }
 
     private fun probeTcpHost(host: String, port: Int, connectTimeoutMs: Int): DiscoveredPeer? {
-        if (host.isBlank() || port <= 0) return null
+        val cleanHost = normalizeHostAddress(host)
+        if (cleanHost.isBlank() || port <= 0) return null
         val discoverMsg = JSONObject().apply {
             put("type", SyncProtocol.TYPE_DISCOVER)
             put("deviceId", prefs.deviceId)
@@ -1153,7 +1283,7 @@ class LocalWifiSyncManager(
             put("port", listenPort)
         }
         val resp = sendTcpRequest(
-            host = host,
+            host = cleanHost,
             port = port,
             payload = discoverMsg,
             connectTimeoutMs = connectTimeoutMs,

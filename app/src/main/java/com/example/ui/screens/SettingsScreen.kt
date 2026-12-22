@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.LicensePlan
 import com.example.data.MarketCatalog
 import com.example.data.ThemeMode
 import com.example.printing.PrinterConfig
@@ -67,6 +68,7 @@ import com.example.ui.components.LicenseStatusCard
 import com.example.ui.components.LocalWifiSyncCard
 import com.example.ui.components.MarketCard
 import com.example.ui.components.PrinterSettingsCard
+import com.example.ui.components.RenewLicenseDialog
 import com.example.ui.theme.MercaditoTokens
 
 @Composable
@@ -102,11 +104,23 @@ fun SettingsScreen(
     onImportBackup: () -> Unit,
     onClearMovements: () -> Unit,
     onResetAllData: () -> Unit,
+    onVerifyMasterPassword: (String) -> Boolean = { false },
+    onRenewLicenseWithMasterKey: (String, LicensePlan) -> Boolean = { _, _ -> false },
     modifier: Modifier = Modifier
 ) {
     val ext = MercaditoTokens.colors
     var showClearMovementsDialog by remember { mutableStateOf(false) }
     var showResetAllDialog by remember { mutableStateOf(false) }
+    var showRenewLicenseDialog by remember { mutableStateOf(false) }
+
+    if (showRenewLicenseDialog) {
+        RenewLicenseDialog(
+            currentPlan = state.settings.licensePlan,
+            onVerifyMasterPassword = onVerifyMasterPassword,
+            onRenewWithMasterPassword = onRenewLicenseWithMasterKey,
+            onDismiss = { showRenewLicenseDialog = false }
+        )
+    }
 
     if (showClearMovementsDialog) {
         AlertDialog(
@@ -192,7 +206,8 @@ fun SettingsScreen(
                         ) {
                             LicenseStatusCard(
                                 settings = state.settings,
-                                nowMillis = nowMillis
+                                nowMillis = nowMillis,
+                                onRenewLicenseClick = { showRenewLicenseDialog = true }
                             )
                             AppearanceAndCurrencyCard(
                                 currentTheme = state.settings.themeMode,
@@ -253,7 +268,8 @@ fun SettingsScreen(
                 item {
                     LicenseStatusCard(
                         settings = state.settings,
-                        nowMillis = nowMillis
+                        nowMillis = nowMillis,
+                        onRenewLicenseClick = { showRenewLicenseDialog = true }
                     )
                 }
                 item {
@@ -602,7 +618,7 @@ private fun PrivacyInfoCard() {
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Text(
-                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 7.0.",
+                    text = "Sin inicio de sesión ni servicios obligatorios en la nube. Toda tu información permanece persistente en este dispositivo. Versión 8.0.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                 )

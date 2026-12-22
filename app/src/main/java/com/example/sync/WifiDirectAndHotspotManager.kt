@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.wifi.WifiManager
 import android.net.wifi.WpsInfo
 import android.net.wifi.p2p.WifiP2pConfig
@@ -74,10 +75,12 @@ class WifiDirectAndHotspotManager(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val locationManager = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
     private val p2pManager = appContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private var p2pChannel: WifiP2pManager.Channel? = null
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     private var receiverRegistered = false
+    private var lastNotifiedLinkKey: String = ""
 
     private val _state = MutableStateFlow(
         DirectLinkUiState(
@@ -98,11 +101,21 @@ class WifiDirectAndHotspotManager(
                     val enabled = stateInt == WifiP2pManager.WIFI_P2P_STATE_ENABLED
                     _state.update { it.copy(isP2pEnabled = enabled) }
                 }
+                WifiP2pManager.WIFI_P2P_DISCOVERY_CHANGED_ACTION -> {
+                    val discState = intent.getIntExtra(
+                        WifiP2pManager.EXTRA_DISCOVERY_STATE,
+                        WifiP2pManager.WIFI_P2P_DISCOVERY_STOPPED
+                    )
+                    _state.update {
+                        it.copy(isP2pDiscovering = discState == WifiP2pManager.WIFI_P2P_DISCOVERY_STARTED)
+                    }
+                }
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                     requestP2pPeers()
                 }
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
                     requestP2pConnectionAndGroupInfo()
+                    mainHandler.postDelayed({ requestP2pConnectionAndGroupInfo() }, 1_200L)
                 }
                 WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION -> Unit
             }
@@ -131,6 +144,7 @@ class WifiDirectAndHotspotManager(
         if (!receiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
+                addAction(WifiP2pManager.WIFI_P2P_DISCOVERY_CHANGED_ACTION)
                 addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
                 addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
                 addAction(WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION)
@@ -145,6 +159,7 @@ class WifiDirectAndHotspotManager(
                 receiverRegistered = true
             }
         }
+        requestP2pConnectionAndGroupInfo()
     }
 
     @SuppressLint("MissingPermission")
@@ -163,6 +178,12 @@ class WifiDirectAndHotspotManager(
         }
         if (!hasDirectWifiPermissions(appContext)) {
             val msg = "Permiso de dispositivos cercanos requerido para crear el hotspot."
+            _state.update { it.copy(lastDirectError = msg) }
+            onEventMessage(msg, true)
+            return
+        }
+        if (isLegacyLocationOff()) {
+            val msg = "Activa la Ubicación (GPS) del dispositivo para crear el hotspot en Android 12 o anterior."
             _state.update { it.copy(lastDirectError = msg) }
             onEventMessage(msg, true)
             return
@@ -188,7 +209,7 @@ class WifiDirectAndHotspotManager(
                             )
                         }
                         onEventMessage("Hotspot local activo. Conecta el otro teléfono a '$ssid'.", false)
-                        // Brief delay so Android finishes bringing up the AP IPv4 interface
+                        // Brief staged retries so Android finishes bringing up the AP IPv4 interface
                         mainHandler.postDelayed({
                             val refreshedIp = findHotspotHostIp()
                             if (refreshedIp.isNotBlank()) {
@@ -196,6 +217,15 @@ class WifiDirectAndHotspotManager(
                             }
                             onDirectLinkReady(refreshedIp, true)
                         }, 1_200L)
+                        mainHandler.postDelayed({
+                            if (_state.value.isHotspotActive) {
+                                val refreshedIp = findHotspotHostIp()
+                                if (refreshedIp.isNotBlank() && refreshedIp != _state.value.hotspotHostIp) {
+                                    _state.update { it.copy(hotspotHostIp = refreshedIp) }
+                                    onDirectLinkReady(refreshedIp, true)
+                                }
+                            }
+                        }, 2_800L)
                     }
 
                     override fun onStopped() {
@@ -258,6 +288,7 @@ class WifiDirectAndHotspotManager(
 
     @SuppressLint("MissingPermission")
     fun startP2pDiscovery() {
+        initP2pIfAvailable()
         val manager = p2pManager
         val channel = p2pChannel
         if (manager == null || channel == null) {
@@ -267,6 +298,12 @@ class WifiDirectAndHotspotManager(
         if (!hasDirectWifiPermissions(appContext)) {
             val msg = "Se necesita permiso para buscar dispositivos Wi-Fi Direct."
             _state.update { it.copy(lastDirectError = msg) }
+            onEventMessage(msg, true)
+            return
+        }
+        if (isLegacyLocationOff()) {
+            val msg = "Activa la Ubicación (GPS) en Android 12 o anterior para usar Wi-Fi Direct."
+            _state.update { it.copy(lastDirectError = msg, p2pStatusMessage = msg) }
             onEventMessage(msg, true)
             return
         }
@@ -312,6 +349,7 @@ class WifiDirectAndHotspotManager(
 
     @SuppressLint("MissingPermission")
     fun createP2pGroup() {
+        initP2pIfAvailable()
         val manager = p2pManager
         val channel = p2pChannel
         if (manager == null || channel == null) {
@@ -324,12 +362,19 @@ class WifiDirectAndHotspotManager(
             onEventMessage(msg, true)
             return
         }
+        if (isLegacyLocationOff()) {
+            val msg = "Activa la Ubicación (GPS) en Android 12 o anterior para crear un grupo Wi-Fi Direct."
+            _state.update { it.copy(lastDirectError = msg, p2pStatusMessage = msg) }
+            onEventMessage(msg, true)
+            return
+        }
         _state.update { it.copy(lastDirectError = null, p2pStatusMessage = "Creando grupo Wi-Fi Direct...") }
         runCatching {
             manager.createGroup(channel, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
                     onEventMessage("Grupo Wi-Fi Direct creado. Esperando conexión...", false)
                     mainHandler.postDelayed({ requestP2pConnectionAndGroupInfo() }, 700L)
+                    mainHandler.postDelayed({ requestP2pConnectionAndGroupInfo() }, 2_000L)
                 }
 
                 override fun onFailure(reason: Int) {
@@ -380,6 +425,7 @@ class WifiDirectAndHotspotManager(
     fun disconnectP2p() {
         val manager = p2pManager ?: return
         val channel = p2pChannel ?: return
+        lastNotifiedLinkKey = ""
         runCatching { manager.stopPeerDiscovery(channel, null) }
         runCatching { manager.cancelConnect(channel, null) }
         runCatching {
@@ -396,6 +442,7 @@ class WifiDirectAndHotspotManager(
                             p2pStatusMessage = "Wi-Fi Direct desconectado."
                         )
                     }
+                    onHotspotStopped()
                     onEventMessage("Wi-Fi Direct desconectado.", false)
                 }
 
@@ -410,6 +457,7 @@ class WifiDirectAndHotspotManager(
                             p2pPassphrase = ""
                         )
                     }
+                    onHotspotStopped()
                 }
             })
         }
@@ -455,7 +503,8 @@ class WifiDirectAndHotspotManager(
         runCatching {
             manager.requestConnectionInfo(channel) { info ->
                 if (info != null && info.groupFormed) {
-                    val ownerIp = info.groupOwnerAddress?.hostAddress.orEmpty()
+                    val rawOwnerIp = info.groupOwnerAddress?.hostAddress.orEmpty()
+                    val ownerIp = normalizeIp(rawOwnerIp).ifBlank { "192.168.49.1" }
                     val isOwner = info.isGroupOwner
                     _state.update {
                         it.copy(
@@ -463,15 +512,20 @@ class WifiDirectAndHotspotManager(
                             isP2pGroupOwner = isOwner,
                             p2pGroupOwnerIp = ownerIp,
                             p2pStatusMessage = if (isOwner) {
-                                "Conectado como anfitrión (${ownerIp.ifBlank { "192.168.49.1" }})"
+                                "Conectado como anfitrión ($ownerIp)"
                             } else {
-                                "Conectado al anfitrión ${ownerIp.ifBlank { "192.168.49.1" }}"
+                                "Conectado al anfitrión $ownerIp"
                             },
                             lastDirectError = null
                         )
                     }
-                    onDirectLinkReady(ownerIp.ifBlank { "192.168.49.1" }, isOwner)
+                    val linkKey = "$ownerIp|$isOwner"
+                    if (linkKey != lastNotifiedLinkKey) {
+                        lastNotifiedLinkKey = linkKey
+                        onDirectLinkReady(ownerIp, isOwner)
+                    }
                 } else {
+                    lastNotifiedLinkKey = ""
                     _state.update {
                         it.copy(
                             isP2pGroupFormed = false,
@@ -537,6 +591,31 @@ class WifiDirectAndHotspotManager(
             }
             candidates.firstOrNull().orEmpty()
         }.getOrDefault("")
+    }
+
+    private fun normalizeIp(raw: String): String {
+        var ip = raw.trim()
+        if (ip.startsWith("::ffff:", ignoreCase = true)) {
+            ip = ip.substring(7)
+        }
+        val zoneIdx = ip.indexOf('%')
+        if (zoneIdx >= 0) {
+            ip = ip.substring(0, zoneIdx)
+        }
+        return ip.trim()
+    }
+
+    private fun isLegacyLocationOff(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return false
+        val lm = locationManager ?: return false
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                !lm.isLocationEnabled
+            } else {
+                !lm.isProviderEnabled(LocationManager.GPS_PROVIDER) &&
+                    !lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+        }.getOrDefault(false)
     }
 
     private fun p2pFailureReason(reason: Int): String = when (reason) {

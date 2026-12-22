@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
@@ -79,6 +80,7 @@ import com.example.ui.theme.MercaditoTokens
 fun LicenseStatusCard(
     settings: BusinessSettings,
     nowMillis: Long,
+    onRenewLicenseClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = MercaditoTokens.colors
@@ -235,6 +237,31 @@ fun LicenseStatusCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = ext.mutedText
             )
+
+            OutlinedButton(
+                onClick = onRenewLicenseClick,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_renew_license_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.LockReset,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Renovar licencia",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

@@ -224,6 +224,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             }
         },
         onHotspotStopped = {
+            syncManager.stopDirectLinkSync()
             syncManager.refreshLocalIp()
         },
         onEventMessage = { message, isError ->
@@ -532,6 +533,16 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     fun renewLicense(plan: LicensePlan) {
         settingsRepository.renewLicense(plan)
         emitSnackbar("Licencia renovada: ${plan.label}. Tus datos se conservaron intactos.")
+    }
+
+    fun renewLicenseWithMasterKey(masterPassword: String, plan: LicensePlan): Boolean {
+        if (!settingsRepository.verifyAdminPassword(masterPassword)) {
+            emitSnackbar("Contraseña maestra incorrecta. Solo el dueño de la app puede renovar la licencia.", isError = true)
+            return false
+        }
+        settingsRepository.renewLicense(plan)
+        emitSnackbar("Licencia renovada: ${plan.label}. Tus datos se conservaron intactos.")
+        return true
     }
 
     fun heartbeatLicense(nowMillis: Long) {

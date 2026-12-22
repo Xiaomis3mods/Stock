@@ -810,7 +810,9 @@ private fun MercaditoApp(
                                                 )
                                             },
                                             onClearMovements = viewModel::clearAllMovements,
-                                            onResetAllData = viewModel::resetAllData
+                                            onResetAllData = viewModel::resetAllData,
+                                            onVerifyMasterPassword = viewModel::verifyAdminPassword,
+                                            onRenewLicenseWithMasterKey = viewModel::renewLicenseWithMasterKey
                                         )
                                         1 -> UsersScreen(
                                             state = state,
