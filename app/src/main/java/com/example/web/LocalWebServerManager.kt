@@ -368,17 +368,35 @@ class LocalWebServerManager(
             path == "/" || path == "/index.html" -> serveAsset("web/index.html", "text/html; charset=utf-8")
             path == "/styles.css" -> serveAsset("web/styles.css", "text/css; charset=utf-8")
             path == "/app.js" -> serveAsset("web/app.js", "application/javascript; charset=utf-8")
-            path == "/favicon.ico" -> HttpResponse.bytes(204, "image/x-icon", ByteArray(0))
+            path == "/manifest.webmanifest" || path == "/manifest.json" ->
+                serveAsset("web/manifest.webmanifest", "application/manifest+json; charset=utf-8", cacheSeconds = 300)
+            path == "/favicon.ico" || path == "/favicon.png" ->
+                serveAsset("web/favicon.png", "image/png", cacheSeconds = 86400)
+            path == "/apple-touch-icon.png" || path == "/apple-touch-icon-precomposed.png" ->
+                serveAsset("web/apple-touch-icon.png", "image/png", cacheSeconds = 86400)
+            path == "/icon-192.png" ->
+                serveAsset("web/icon-192.png", "image/png", cacheSeconds = 86400)
+            path == "/icon-512.png" ->
+                serveAsset("web/icon-512.png", "image/png", cacheSeconds = 86400)
+            path == "/banner.jpg" ->
+                serveAsset("web/banner.jpg", "image/jpeg", cacheSeconds = 86400)
+            path == "/empty-crate.jpg" ->
+                serveAsset("web/empty-crate.jpg", "image/jpeg", cacheSeconds = 86400)
             path.startsWith("/api/photos/") && req.method == "GET" -> servePhoto(req)
             path.startsWith("/api/") -> apiHandler.handle(req, this)
             else -> HttpResponse.jsonError(404, "Ruta no encontrada.")
         }
     }
 
-    private fun serveAsset(assetPath: String, contentType: String): HttpResponse {
+    private fun serveAsset(assetPath: String, contentType: String, cacheSeconds: Int = 0): HttpResponse {
         return try {
             val bytes = appContext.assets.open(assetPath).use { it.readBytes() }
-            HttpResponse.bytes(200, contentType, bytes)
+            val headers = if (cacheSeconds > 0) {
+                mapOf("Cache-Control" to "public, max-age=$cacheSeconds")
+            } else {
+                emptyMap()
+            }
+            HttpResponse.bytes(200, contentType, bytes, headers)
         } catch (_: Exception) {
             HttpResponse.jsonError(404, "Recurso web no disponible.")
         }

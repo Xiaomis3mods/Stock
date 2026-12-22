@@ -1,4 +1,4 @@
-/* Mercadito · 100% Offline Real-Time Web App (no CDNs, in-memory Bearer auth) */
+/* Mercadito · 100% Offline Real-Time Material 3 Web App (Exact APK Parity, no CDNs) */
 (function () {
   "use strict";
 
@@ -11,12 +11,14 @@
     pollTimer: null,
     tickTimer: null,
     activeTab: "pos", // pos | home | inventory | reports | settings
+    lastAnimatedTab: "",
     settingsSubTab: 0, // 0 Ajustes | 1 Usuarios | 2 Negocio
     loginInfo: { businessName: "Mercadito", businessType: "", themeMode: "SYSTEM", users: [] },
     loginSelectedUser: "",
+    loginShowPassword: false,
     loginError: "",
     // POS UI state
-    cart: {}, // productId -> qty
+    cart: {},
     cartDiscount: 0,
     cartNote: "",
     posCategory: "Todas",
@@ -25,6 +27,7 @@
     payExpanded: false,
     paymentMethod: "CASH",
     splitTransfer: "",
+    mobileCartOpen: false,
     // Inventory UI state
     invSearch: "",
     invCategory: "Todas",
@@ -33,17 +36,72 @@
     selectedDate: "",
     reportFilter: "ALL",
     reportSearch: "",
-    // Local license clock offset
     serverNowOffset: 0
   };
 
+  /* Material 3 Rounded SVG Icons matching androidx.compose.material.icons.rounded.* */
   const ICONS = {
-    pos: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 8h10M7 12h4M15 12h2M8 21h8M12 18v3"/></svg>',
-    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
-    inventory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v9"/></svg>',
-    reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h16M7 16v-5M12 16V7M17 16v-3"/></svg>',
-    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'
+    pos: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v11c0 1.1.9 2 2 2h5v2H8c-.55 0-1 .45-1 1s.45 1 1 1h8c.55 0 1-.45 1-1s-.45-1-1-1h-2v-2h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-1 13H6c-.55 0-1-.45-1-1V6c0-.55.45-1 1-1h12c.55 0 1 .45 1 1v9c0 .55-.45 1-1 1zM7 7h10v2H7V7zm0 4h5v2H7v-2zm7 0h3v2h-3v-2z"/></svg>',
+    posOut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M7 8h10M7 12h4M15 12h2M8 21h8M12 17v4"/></svg>',
+    home: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M11.35 3.19a1 1 0 0 1 1.3 0l8 7a1 1 0 0 1-.65 1.75H19v7a1 1 0 0 1-1 1h-4v-5a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v5H6a1 1 0 0 1-1-1v-7H4a1 1 0 0 1-.65-1.75l8-7z"/></svg>',
+    homeOut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+    inventory: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-2 .9-2 2v3.01c0 .72.43 1.34 1 1.69V20c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8.7c.57-.35 1-.97 1-1.69V4c0-1.1-.9-2-2-2zm-5 12H9c-.55 0-1-.45-1-1s.45-1 1-1h6c.55 0 1 .45 1 1s-.45 1-1 1zm5-7H4V4h16v3z"/></svg>',
+    inventoryOut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="4.5" rx="1"/><path d="M5 7.5V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7.5M9.5 12.5h5"/></svg>',
+    reports: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-5c0-.55.45-1 1-1s1 .45 1 1v5zm4 0h-2V8c0-.55.45-1 1-1s1 .45 1 1v9zm4 0h-2v-3c0-.55.45-1 1-1s1 .45 1 1v3z"/></svg>',
+    reportsOut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 17v-4M12 17V7M16 17v-2"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.43 12.98c.04-.32.07-.64.07-.98s-.03-.66-.07-.98l2.11-1.65c.19-.15.24-.42.12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.03 7.03 0 0 0-1.69-.98l-.38-2.65A.49.49 0 0 0 14 2h-4c-.25 0-.46.18-.49.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46c-.13.22-.07.49.12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65c-.19.15-.24.42-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.24.24.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46c.12-.22.07-.49-.12-.64l-2.11-1.65zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>',
+    settingsOut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    minus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>',
+    logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+    lockOpen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>',
+    closure: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 12l2 2 4-4M9 7h6"/></svg>',
+    print: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7" rx="1"/></svg>',
+    chevDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+    chevLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>',
+    chevRight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+    cash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.8"/><path d="M6 12h.01M18 12h.01"/></svg>',
+    bank: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l9-6 9 6H3zM5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/></svg>',
+    trend: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
+    undo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
+    admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l7 3v6c0 5-3.5 9-7 11-3.5-2-7-6-7-11V5l7-3z"/><circle cx="12" cy="10" r="2.2"/><path d="M8.5 16c.8-1.4 2-2 3.5-2s2.7.6 3.5 2"/></svg>',
+    camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.9 17.9A10.9 10.9 0 0 1 12 19c-7 0-11-7-11-7a18.5 18.5 0 0 1 5.1-5.9M9.9 4.2A9.1 9.1 0 0 1 12 5c7 0 11 7 11 7a18.5 18.5 0 0 1-2.2 3.2M1 1l22 22"/></svg>',
+    login: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>',
+    backup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l7 3v6c0 5-3.5 9-7 11-3.5-2-7-6-7-11V5l7-3z"/><path d="M9 12l2 2 4-4"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+    auto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18V3z" fill="currentColor" opacity="0.3"/></svg>',
+    store: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9M4 9v10a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9M9 20v-6h6v6"/></svg>',
+    users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
+    cart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.4 11.2a2 2 0 0 0 2 1.6h8.7a2 2 0 0 0 2-1.5L22 7H6"/></svg>',
+    sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M3 7h12M3 12h8M3 17h4M18 5v14M15 16l3 3 3-3"/></svg>',
+    wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M5 12.6a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/></svg>'
   };
+
+  /* Category icon colors matching FormatUtils.categoryVisual() */
+  function categoryColor(cat) {
+    switch (cat) {
+      case "Frutas": return "#1E4E8C";
+      case "Verduras": return "#0B6E75";
+      case "Lácteos": return "#2B6CB0";
+      case "Abarrotes": return "#0F2C59";
+      case "Carnes": return "#9F3128";
+      case "Panadería": return "#3E608C";
+      case "Bebidas": return "#0E7490";
+      case "Limpieza": return "#3B5998";
+      case "Otros": return "#52647D";
+      default: return "#0F2C59";
+    }
+  }
 
   function esc(v) {
     return String(v == null ? "" : v)
@@ -116,7 +174,37 @@
     if (mode === "DARK") dark = true;
     else if (mode === "SYSTEM") dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    const themeMeta = document.querySelectorAll('meta[name="theme-color"]');
+    themeMeta.forEach(m => m.setAttribute("content", dark ? "#091322" : "#0F2C59"));
   }
+
+  /* Material ripple feedback */
+  document.addEventListener("pointerdown", (e) => {
+    const target = e.target.closest(".btn, .prod-tile, .qa-tile, .chip, .rail-btn, .fab-extended, .seg-btn, .user-chip, .pos-mobile-bar");
+    if (!target || target.disabled) return;
+    target.classList.add("ripple-host");
+    const rect = target.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height);
+    const rip = document.createElement("span");
+    rip.className = "m3-ripple";
+    rip.style.width = rip.style.height = size + "px";
+    rip.style.left = (e.clientX - rect.left - size / 2) + "px";
+    rip.style.top = (e.clientY - rect.top - size / 2) + "px";
+    target.appendChild(rip);
+    setTimeout(() => rip.remove(), 540);
+  });
+
+  /* Keyboard shortcuts for Windows, macOS, ChromeOS */
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (document.getElementById("modal-root").children.length > 0) closeModal();
+      else if (state.mobileCartOpen) { state.mobileCartOpen = false; closeModal(); }
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const searchEl = document.getElementById("pos-search") || document.getElementById("inv-search");
+      if (searchEl) { e.preventDefault(); searchEl.focus(); searchEl.select(); }
+    }
+  });
 
   function toast(msg, isError) {
     const root = document.getElementById("toast-root");
@@ -124,14 +212,15 @@
     el.className = "toast" + (isError ? " error" : "");
     el.textContent = msg;
     root.appendChild(el);
-    setTimeout(() => { el.remove(); }, 3400);
+    setTimeout(() => {
+      el.classList.add("leaving");
+      setTimeout(() => el.remove(), 220);
+    }, 3100);
   }
 
   async function api(path, options) {
     const opts = Object.assign({ method: "GET", headers: {} }, options || {});
-    if (state.token) {
-      opts.headers["Authorization"] = "Bearer " + state.token;
-    }
+    if (state.token) opts.headers["Authorization"] = "Bearer " + state.token;
     if (opts.json !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.json);
@@ -155,13 +244,8 @@
     return await res.text();
   }
 
-  function isAdmin() {
-    return !!(state.user && state.user.role === "ADMIN");
-  }
-
-  function cartCount() {
-    return Object.keys(state.cart).length;
-  }
+  function isAdmin() { return !!(state.user && state.user.role === "ADMIN"); }
+  function cartCount() { return Object.keys(state.cart).length; }
 
   function forceLogout(msg) {
     stopPolling();
@@ -173,6 +257,8 @@
     state.cartDiscount = 0;
     state.cartNote = "";
     state.activeTab = "pos";
+    state.lastAnimatedTab = "";
+    state.mobileCartOpen = false;
     closeModal();
     if (msg) toast(msg, true);
     loadLoginInfo();
@@ -183,6 +269,7 @@
       const info = await api("/api/login-users");
       state.loginInfo = info;
       applyTheme(info.themeMode || "SYSTEM");
+      document.title = (info.businessName || "Mercadito") + " · Web Local";
       if (!state.loginSelectedUser && info.users && info.users.length) {
         state.loginSelectedUser = info.users[0].username;
       }
@@ -209,7 +296,7 @@
         state.user = res.currentUser;
         if (!state.selectedDate) state.selectedDate = res.selectedDateKey || res.todayKey;
         applyTheme(res.settings.themeMode);
-        // Clamp cart quantities to live stock
+        document.title = res.settings.businessName + " · Mercadito";
         const byId = {};
         (res.products || []).forEach(p => { byId[p.id] = p; });
         Object.keys(state.cart).forEach(pid => {
@@ -231,13 +318,9 @@
     stopPolling();
     state.pollTimer = setInterval(() => {
       if (!state.token) return;
-      // Avoid jarring full re-renders if user is actively typing in an input inside a modal
       if (document.getElementById("modal-root").children.length > 0) return;
       const active = document.activeElement;
-      if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) {
-        // Still update silently in background without wiping focus unless unchanged=false
-        return;
-      }
+      if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT")) return;
       refreshState(false);
     }, 1800);
     state.tickTimer = setInterval(() => {
@@ -264,7 +347,7 @@
 
   function openModal(html, onBind) {
     const root = document.getElementById("modal-root");
-    root.innerHTML = '<div class="modal-backdrop" id="modal-backdrop"><div class="modal-card">' + html + '</div></div>';
+    root.innerHTML = '<div class="modal-backdrop" id="modal-backdrop"><div class="modal-card"><div class="sheet-handle"></div>' + html + '</div></div>';
     root.querySelector("#modal-backdrop").addEventListener("click", (e) => {
       if (e.target.id === "modal-backdrop") closeModal();
     });
@@ -273,17 +356,17 @@
 
   function closeModal() {
     document.getElementById("modal-root").innerHTML = "";
+    state.mobileCartOpen = false;
   }
 
   function confirmLogout() {
     if (cartCount() > 0) {
       openModal(
-        '<h3 class="modal-title">¿Salir del perfil?</h3>' +
+        '<h3 class="modal-title">' + ICONS.logout + ' ¿Salir del perfil?</h3>' +
         '<p class="muted">Tienes productos en el ticket sin cobrar. Si sales ahora se vaciará el ticket.</p>' +
         '<div class="modal-actions">' +
         '<button class="btn btn-outline" id="dlg-cancel">Cancelar</button>' +
-        '<button class="btn btn-danger-solid" id="dlg-confirm">Salir</button>' +
-        '</div>',
+        '<button class="btn btn-danger-solid" id="dlg-confirm">Salir</button></div>',
         (root) => {
           root.querySelector("#dlg-cancel").onclick = closeModal;
           root.querySelector("#dlg-confirm").onclick = async () => {
@@ -299,8 +382,7 @@
     }
   }
 
-  /* ===================== RENDERERS ===================== */
-
+  /* ===================== RENDER SHELL ===================== */
   function render() {
     const app = document.getElementById("app");
     if (!state.token || !state.data) {
@@ -310,6 +392,9 @@
     }
     const admin = isAdmin();
     if (!admin) state.activeTab = "pos";
+
+    const shouldAnim = state.lastAnimatedTab !== state.activeTab;
+    state.lastAnimatedTab = state.activeTab;
 
     let content = "";
     switch (state.activeTab) {
@@ -321,42 +406,56 @@
     }
 
     const tabs = admin ? [
-      { id: "pos", label: "Caja", icon: ICONS.pos },
-      { id: "home", label: "Inicio", icon: ICONS.home },
-      { id: "inventory", label: "Inventario", icon: ICONS.inventory },
-      { id: "reports", label: "Reportes", icon: ICONS.reports },
-      { id: "settings", label: "Ajustes", icon: ICONS.settings }
+      { id: "pos", label: "Caja", on: ICONS.pos, off: ICONS.posOut },
+      { id: "home", label: "Inicio", on: ICONS.home, off: ICONS.homeOut },
+      { id: "inventory", label: "Inventario", on: ICONS.inventory, off: ICONS.inventoryOut },
+      { id: "reports", label: "Reportes", on: ICONS.reports, off: ICONS.reportsOut },
+      { id: "settings", label: "Ajustes", on: ICONS.settings, off: ICONS.settingsOut }
     ] : [];
 
     const railHtml = admin ? (
       '<nav class="nav-rail" aria-label="Navegación principal">' +
-      '<div class="rail-brand">M</div>' +
-      tabs.map(t =>
-        '<button class="rail-btn' + (state.activeTab === t.id ? " active" : "") + '" data-tab="' + t.id + '">' +
-        t.icon + '<span>' + t.label + '</span></button>'
-      ).join("") +
+      '<div class="rail-brand" title="Mercadito"><img src="/icon-192.png" alt="Mercadito"/></div>' +
+      tabs.map(t => {
+        const active = state.activeTab === t.id;
+        return '<button class="rail-btn' + (active ? " active" : "") + '" data-tab="' + t.id + '" title="' + t.label + '">' +
+          '<span class="rail-pill-indicator">' + (active ? t.on : t.off) + '</span>' +
+          '<span>' + t.label + '</span></button>';
+      }).join("") +
       '<div class="rail-spacer"></div>' +
       '<span class="live-dot' + (state.online ? "" : " offline") + '" title="Sincronización en tiempo real"></span>' +
       '</nav>'
     ) : "";
 
     const bottomNavHtml = admin ? (
-      '<nav class="bottom-nav"><div class="bottom-nav-inner">' +
-      tabs.map(t =>
-        '<button class="rail-btn' + (state.activeTab === t.id ? " active" : "") + '" data-tab="' + t.id + '">' +
-        t.icon + '<span>' + t.label + '</span></button>'
-      ).join("") +
+      '<nav class="bottom-nav" aria-label="Navegación inferior"><div class="bottom-nav-inner">' +
+      tabs.map(t => {
+        const active = state.activeTab === t.id;
+        return '<button class="rail-btn' + (active ? " active" : "") + '" data-tab="' + t.id + '">' +
+          '<span class="rail-pill-indicator">' + (active ? t.on : t.off) + '</span>' +
+          '<span>' + t.label + '</span></button>';
+      }).join("") +
       '</div></nav>'
     ) : "";
 
-    app.innerHTML = '<div class="app-shell">' + railHtml + '<main class="main-area">' + content + '</main></div>' + bottomNavHtml;
+    const fabHtml = (admin && (state.activeTab === "home" || state.activeTab === "inventory")) ? (
+      '<button type="button" class="fab-extended" id="global-fab-add">' + ICONS.plus + '<span>Nuevo producto</span></button>'
+    ) : "";
+
+    app.innerHTML = '<div class="app-shell">' + railHtml +
+      '<main class="main-area' + (shouldAnim ? " anim-tab" : "") + '">' + content + '</main></div>' +
+      bottomNavHtml + fabHtml;
 
     app.querySelectorAll("[data-tab]").forEach(btn => {
       btn.onclick = () => {
-        state.activeTab = btn.getAttribute("data-tab");
+        const next = btn.getAttribute("data-tab");
+        if (next === state.activeTab) return;
+        state.activeTab = next;
         render();
       };
     });
+    const fab = document.getElementById("global-fab-add");
+    if (fab) fab.onclick = () => openProductModal(null);
 
     if (state.activeTab === "pos") bindPos();
     else if (state.activeTab === "home") bindHome();
@@ -365,35 +464,37 @@
     else if (state.activeTab === "settings") bindSettings();
   }
 
-  /* ----- LOGIN ----- */
+  /* ===================== LOGIN SCREEN ===================== */
   function renderLogin() {
     const users = state.loginInfo.users || [];
     return '<div class="login-shell"><div class="login-card">' +
-      '<div class="login-brand">' +
-      '<div class="brand-badge">M</div>' +
-      '<div><h1 class="login-title">' + esc(state.loginInfo.businessName || "Mercadito") + '</h1>' +
-      '<p class="login-sub">Versión web local · Sin Internet (WiFi)</p></div></div>' +
+      '<div class="login-brand-center">' +
+      '<img src="/icon-192.png" alt="Mercadito" class="app-icon-img"/>' +
+      '<h1 class="login-title">' + esc(state.loginInfo.businessName || "Mercadito") + '</h1>' +
+      '<p class="login-sub">Selecciona tu perfil e ingresa tu contraseña</p>' +
+      '</div>' +
       (users.length ? (
-        '<div class="tiny" style="font-weight:700">Selecciona tu perfil</div>' +
-        '<div class="user-grid">' +
+        '<div class="login-profiles-label">Perfiles activos</div>' +
+        '<div class="user-flow">' +
         users.map(u =>
           '<button type="button" class="user-chip' + (state.loginSelectedUser === u.username ? " selected" : "") + '" data-pick-user="' + esc(u.username) + '">' +
-          '<strong>' + esc(u.displayName) + '</strong>' +
-          '<small>' + (u.role === "ADMIN" ? "Administrador" : "Dependiente") + '</small></button>'
+          (u.role === "ADMIN" ? ICONS.admin : ICONS.posOut) +
+          '<span>' + esc(u.displayName) + '</span></button>'
         ).join("") + '</div>'
       ) : '') +
       '<form id="login-form">' +
       '<div class="field"><label>Usuario</label>' +
-      '<input class="input" id="login-username" value="' + esc(state.loginSelectedUser) + '" placeholder="Tu usuario" autocomplete="username" required /></div>' +
+      '<input class="input" id="login-username" value="' + esc(state.loginSelectedUser) + '" placeholder="Tu usuario" autocomplete="username" autocapitalize="none" required /></div>' +
       '<div class="field"><label>Contraseña</label>' +
-      '<input class="input" id="login-password" type="password" placeholder="••••" autocomplete="current-password" required /></div>' +
-      (state.loginError ? '<p style="color:var(--error);font-size:13px;font-weight:600;margin:4px 0 10px">' + esc(state.loginError) + '</p>' : '') +
-      '<button type="submit" class="btn btn-primary btn-block">Entrar a Mercadito</button>' +
+      '<div class="pw-wrap"><input class="input" id="login-password" type="' + (state.loginShowPassword ? "text" : "password") + '" placeholder="••••" autocomplete="current-password" required />' +
+      '<button type="button" class="pw-eye" id="login-eye" aria-label="Mostrar contraseña">' + (state.loginShowPassword ? ICONS.eyeOff : ICONS.eye) + '</button></div></div>' +
+      (state.loginError ? '<p style="color:var(--error);font-size:13px;font-weight:700;margin:2px 0 10px">' + esc(state.loginError) + '</p>' : '') +
+      '<button type="submit" class="btn btn-primary btn-block">' + ICONS.login + '<span>Entrar a Mercadito</span></button>' +
       '</form>' +
       '<div style="margin-top:14px;display:flex;justify-content:center">' +
       '<span class="live-pill' + (state.online ? "" : " offline") + '">' +
       '<span class="live-dot' + (state.online ? "" : " offline") + '"></span>' +
-      (state.online ? "Conectado al teléfono" : "Sin conexión con el teléfono") +
+      (state.online ? "Conectado por WiFi local" : "Sin conexión con el teléfono") +
       '</span></div></div></div>';
   }
 
@@ -406,6 +507,12 @@
         document.getElementById("login-password").focus();
       };
     });
+    document.getElementById("login-eye").onclick = () => {
+      state.loginShowPassword = !state.loginShowPassword;
+      const pw = document.getElementById("login-password");
+      pw.type = state.loginShowPassword ? "text" : "password";
+      document.getElementById("login-eye").innerHTML = state.loginShowPassword ? ICONS.eyeOff : ICONS.eye;
+    };
     document.getElementById("login-form").onsubmit = async (e) => {
       e.preventDefault();
       state.loginError = "";
@@ -417,6 +524,7 @@
         state.user = res.user;
         state.selectedDate = "";
         state.activeTab = "pos";
+        state.lastAnimatedTab = "";
         await refreshState(true);
         startPolling();
       } catch (err) {
@@ -426,23 +534,82 @@
     };
   }
 
-  /* ----- POS (CAJA) ----- */
+  /* ===================== POS (CAJA) ===================== */
   function computeCartTotals() {
     const byId = {};
     (state.data.products || []).forEach(p => { byId[p.id] = p; });
     const lines = [];
     let subtotal = 0;
+    let totalUnits = 0;
     Object.keys(state.cart).forEach(pid => {
       const p = byId[pid];
       const qty = state.cart[pid];
       if (!p || qty <= 0) return;
       const lineTotal = p.salePrice * qty;
       subtotal += lineTotal;
+      totalUnits += qty;
       lines.push({ product: p, qty, lineTotal });
     });
     const discount = isAdmin() ? Math.min(Math.max(0, Number(state.cartDiscount || 0)), subtotal) : 0;
     const total = Math.max(0, subtotal - discount);
-    return { lines, subtotal, discount, total };
+    return { lines, subtotal, discount, total, totalUnits };
+  }
+
+  function renderCartControlsInner(forSheet) {
+    const d = state.data;
+    const isOpen = !!d.activeCashSession;
+    const admin = isAdmin();
+    const { lines, subtotal, discount, total } = computeCartTotals();
+    const methodLabel = state.paymentMethod === "TRANSFER" ? "Transferencia" : state.paymentMethod === "MIXED" ? "Mixto" : "Efectivo";
+
+    const linesHtml = lines.length === 0
+      ? '<div class="empty-state" style="padding:28px 12px"><img src="/empty-crate.jpg" alt="" style="width:120px;height:90px"/><h3>Ticket vacío</h3><p>Toca un producto del catálogo para añadirlo.</p></div>'
+      : lines.map(l =>
+        '<div class="cart-line">' +
+        '<div class="cart-line-top">' +
+        '<div><div class="cart-line-name">' + esc(l.product.name) + '</div>' +
+        '<div class="tiny tabular">' + fmtMoney(l.product.salePrice) + ' / ' + esc(l.product.unit) + '</div></div>' +
+        '<button type="button" class="btn btn-sm btn-danger" style="min-height:34px;padding:0 9px" data-rm="' + l.product.id + '" aria-label="Quitar">' + ICONS.close + '</button></div>' +
+        '<div class="cart-line-bottom">' +
+        '<div class="stepper">' +
+        '<button type="button" data-dec="' + l.product.id + '" aria-label="Restar">' + ICONS.minus + '</button>' +
+        '<span>' + fmtQty(l.qty) + '</span>' +
+        '<button type="button" data-inc="' + l.product.id + '" aria-label="Sumar">' + ICONS.plus + '</button></div>' +
+        '<strong class="tabular">' + fmtMoney(l.lineTotal) + '</strong></div></div>'
+      ).join("");
+
+    const footerHtml = (lines.length > 0 ? (
+      '<div class="pay-collapse' + (state.payExpanded ? " open" : "") + '">' +
+      '<button type="button" class="pay-toggle-btn" id="' + (forSheet ? "sh-" : "") + 'pos-pay-toggle">' +
+      '<span>Pago: <strong>' + esc(methodLabel) + '</strong></span>' +
+      '<span class="pay-chevron">' + ICONS.chevDown + '</span></button>' +
+      '<div class="pay-body"><div class="pay-body-inner">' +
+      '<div class="pay-methods">' +
+      ["CASH", "TRANSFER", "MIXED"].map(m =>
+        '<button type="button" class="chip' + (state.paymentMethod === m ? " active" : "") + '" style="font-size:12px;padding:0 6px" data-pay="' + m + '">' +
+        (m === "CASH" ? "Efectivo" : m === "TRANSFER" ? "Transf." : "Mixto") + '</button>'
+      ).join("") + '</div>' +
+      (state.paymentMethod === "MIXED" ? (
+        '<div class="row" style="margin-top:8px;gap:8px">' +
+        '<div class="field" style="flex:1;margin:0"><label>Transferencia</label>' +
+        '<input class="input tabular" id="' + (forSheet ? "sh-" : "") + 'pos-split-transfer" type="number" min="0" step="0.01" value="' + esc(state.splitTransfer) + '" placeholder="0.00"/></div>' +
+        '<div class="field" style="flex:1;margin:0"><label>Efectivo</label>' +
+        '<input class="input tabular" disabled value="' + fmtMoney(Math.max(0, total - Number(state.splitTransfer || 0))) + '"/></div></div>'
+      ) : '') +
+      '</div></div></div>' +
+      (admin
+        ? '<div class="row" style="gap:8px"><input class="input tabular" id="' + (forSheet ? "sh-" : "") + 'pos-discount" type="number" min="0" step="0.01" placeholder="Desc. (' + curCode() + ')" value="' + (state.cartDiscount > 0 ? esc(state.cartDiscount) : "") + '" style="min-height:40px"/>' +
+          '<input class="input" id="' + (forSheet ? "sh-" : "") + 'pos-note" placeholder="Nota ticket" value="' + esc(state.cartNote) + '" style="min-height:40px"/></div>'
+        : '<input class="input" id="' + (forSheet ? "sh-" : "") + 'pos-note" placeholder="Nota opcional del ticket" value="' + esc(state.cartNote) + '" style="min-height:40px"/>'
+      )
+    ) : '') +
+      '<div class="row-between"><div><div class="tiny">' + (discount > 0 ? 'Subtotal ' + fmtMoney(subtotal) + ' · Desc. ' + fmtMoney(discount) : 'Total a cobrar') + '</div>' +
+      '<div class="tabular" style="font-size:23px;font-weight:900;color:var(--primary)">' + fmtMoney(total) + '</div></div>' +
+      (lines.length > 0 ? '<button type="button" class="btn btn-outline btn-sm" id="' + (forSheet ? "sh-" : "") + 'pos-clear-btn">Vaciar</button>' : '') + '</div>' +
+      '<button type="button" class="btn btn-primary btn-block" id="' + (forSheet ? "sh-" : "") + 'pos-checkout-btn"' + (lines.length === 0 || !isOpen ? " disabled" : "") + '>' +
+      ICONS.check + '<span>Cobrar ' + fmtMoney(total) + '</span></button>';
+
+    return { linesHtml, footerHtml };
   }
 
   function renderPos() {
@@ -458,84 +625,53 @@
     });
     products = products.slice().sort((a, b) => state.posSortByPrice ? a.salePrice - b.salePrice : a.name.localeCompare(b.name, "es"));
 
-    const { lines, subtotal, discount, total } = computeCartTotals();
-    const methodLabel = state.paymentMethod === "TRANSFER" ? "Transferencia" : state.paymentMethod === "MIXED" ? "Mixto" : "Efectivo";
+    const { linesHtml, footerHtml } = renderCartControlsInner(false);
+    const { lines, total, totalUnits } = computeCartTotals();
+    const statusText = (admin ? "Admin: " : "Dependiente: ") + d.currentUser.displayName +
+      (isOpen ? " · Abierta " + fmtTime(d.activeCashSession.openedAt) : " · Caja cerrada");
 
-    const cartHtml = '<aside class="pos-cart">' +
+    const cartPaneHtml = '<aside class="pos-cart">' +
       '<div class="pos-cart-header">' +
       '<div class="row-between">' +
       '<div style="min-width:0">' +
       '<div style="font-weight:800;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(d.settings.businessName) + '</div>' +
-      '<div class="tiny" style="color:' + (isOpen ? "var(--positive)" : "var(--error)") + ';font-weight:700">' +
-      (admin ? "Admin: " : "Dependiente: ") + esc(d.currentUser.displayName) +
-      (isOpen ? " · Abierta " + fmtTime(d.activeCashSession.openedAt) : " · Caja cerrada") +
-      '</div></div>' +
+      '<div class="tiny" style="color:' + (isOpen ? "var(--positive)" : "var(--error)") + ';font-weight:700">' + esc(statusText) + '</div></div>' +
       '<span data-live-pill class="live-pill' + (state.online ? "" : " offline") + '">' +
       '<span class="live-dot' + (state.online ? "" : " offline") + '"></span>' + (state.online ? "En vivo" : "...") + '</span>' +
       '</div>' +
-      '<div class="row" style="margin-top:10px;gap:8px">' +
-      '<button class="btn ' + (isOpen ? "btn-soft" : "btn-positive") + ' btn-sm" style="flex:1" id="pos-register-btn">' +
-      (isOpen ? "Cerrar caja" : "Abrir Caja") + '</button>' +
-      '<button class="btn btn-outline btn-sm" id="pos-logout-btn">Salir</button>' +
+      '<div class="row" style="gap:8px">' +
+      '<button type="button" class="btn ' + (isOpen ? "btn-soft" : "btn-positive") + ' btn-sm" style="flex:1" id="pos-register-btn">' +
+      (isOpen ? ICONS.closure : ICONS.lockOpen) + '<span>' + (isOpen ? "Cerrar caja" : "Abrir Caja") + '</span></button>' +
+      '<button type="button" class="btn btn-outline btn-sm" id="pos-logout-btn">' + ICONS.logout + '<span>Salir</span></button>' +
       '</div></div>' +
-      '<div class="pos-cart-lines">' +
-      (lines.length === 0 ? '<div class="muted" style="text-align:center;padding:36px 14px">Toca un producto para agregarlo al ticket de venta.</div>' :
-        lines.map(l =>
-          '<div class="cart-line">' +
-          '<div class="cart-line-top">' +
-          '<div><div class="cart-line-name">' + esc(l.product.name) + '</div>' +
-          '<div class="tiny">' + fmtMoney(l.product.salePrice) + ' / ' + esc(l.product.unit) + '</div></div>' +
-          '<button class="btn btn-sm btn-danger" data-rm="' + l.product.id + '" aria-label="Quitar">✕</button></div>' +
-          '<div class="cart-line-bottom">' +
-          '<div class="stepper">' +
-          '<button data-dec="' + l.product.id + '">−</button>' +
-          '<span>' + fmtQty(l.qty) + '</span>' +
-          '<button data-inc="' + l.product.id + '">+</button></div>' +
-          '<strong>' + fmtMoney(l.lineTotal) + '</strong></div></div>'
-        ).join("")
-      ) + '</div>' +
-      '<div class="pos-cart-footer">' +
-      (lines.length > 0 ? (
-        '<div class="pay-collapse">' +
-        '<button type="button" class="pay-toggle-btn" id="pos-pay-toggle">' +
-        '<span>Pago: ' + esc(methodLabel) + '</span><span>' + (state.payExpanded ? "▲" : "▼") + '</span></button>' +
-        (state.payExpanded ? (
-          '<div class="pay-methods">' +
-          ["CASH", "TRANSFER", "MIXED"].map(m =>
-            '<button type="button" class="chip' + (state.paymentMethod === m ? " active" : "") + '" style="text-align:center;padding:0 6px;font-size:12px" data-pay="' + m + '">' +
-            (m === "CASH" ? "Efectivo" : m === "TRANSFER" ? "Transf." : "Mixto") + '</button>'
-          ).join("") + '</div>' +
-          (state.paymentMethod === "MIXED" ? (
-            '<div class="row" style="margin-top:8px;gap:8px">' +
-            '<div class="field" style="flex:1;margin:0"><label>Transferencia</label>' +
-            '<input class="input" id="pos-split-transfer" type="number" min="0" step="0.01" value="' + esc(state.splitTransfer) + '" placeholder="0.00"/></div>' +
-            '<div class="field" style="flex:1;margin:0"><label>Efectivo</label>' +
-            '<input class="input" disabled value="' + fmtMoney(Math.max(0, total - Number(state.splitTransfer || 0))) + '"/></div></div>'
-          ) : '')
-        ) : '') + '</div>' +
-        (admin ? '<div class="row" style="gap:8px"><input class="input" id="pos-discount" type="number" min="0" step="0.01" placeholder="Descuento (' + curCode() + ')" value="' + (state.cartDiscount > 0 ? esc(state.cartDiscount) : "") + '" style="min-height:38px"/>' +
-          '<input class="input" id="pos-note" placeholder="Nota ticket" value="' + esc(state.cartNote) + '" style="min-height:38px"/></div>' :
-          '<input class="input" id="pos-note" placeholder="Nota opcional del ticket" value="' + esc(state.cartNote) + '" style="min-height:38px"/>'
-        )
-      ) : '') +
-      '<div class="row-between"><div><div class="tiny">' + (discount > 0 ? 'Subtotal ' + fmtMoney(subtotal) + ' · Desc. ' + fmtMoney(discount) : 'Total a cobrar') + '</div>' +
-      '<div style="font-size:22px;font-weight:900;color:var(--primary)">' + fmtMoney(total) + '</div></div>' +
-      (lines.length > 0 ? '<button class="btn btn-outline btn-sm" id="pos-clear-btn">Vaciar</button>' : '') + '</div>' +
-      '<button class="btn btn-primary btn-block" id="pos-checkout-btn"' + (lines.length === 0 || !isOpen ? " disabled" : "") + '>Cobrar ' + fmtMoney(total) + '</button>' +
-      '</div></aside>';
+      '<div class="pos-cart-lines">' + linesHtml + '</div>' +
+      '<div class="pos-cart-footer">' + footerHtml + '</div></aside>';
+
+    const mobileHeaderHtml = '<div class="pos-mobile-header">' +
+      '<div class="row-between">' +
+      '<div style="min-width:0;flex:1">' +
+      '<div style="font-weight:800;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Caja · ' + esc(d.settings.businessName) + '</div>' +
+      '<div class="tiny" style="color:' + (isOpen ? "var(--positive)" : "var(--error)") + ';font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(statusText) + '</div></div>' +
+      '<div class="row" style="gap:6px;flex-shrink:0">' +
+      '<button type="button" class="btn ' + (isOpen ? "btn-soft" : "btn-positive") + ' btn-sm" id="mob-register-btn">' +
+      (isOpen ? ICONS.closure : ICONS.lockOpen) + '<span>' + (isOpen ? "Cerrar" : "Abrir") + '</span></button>' +
+      '<button type="button" class="btn btn-outline btn-icon" style="width:40px;min-width:40px;min-height:40px" id="mob-logout-btn" aria-label="Salir">' + ICONS.logout + '</button>' +
+      '</div></div></div>';
 
     const catalogHtml = '<section class="pos-catalog">' +
-      '<div class="row wrap" style="gap:8px">' +
-      '<input class="input" id="pos-search" placeholder="Buscar producto..." value="' + esc(state.posSearch) + '" style="flex:1;min-width:180px"/>' +
-      '<button class="btn btn-outline" id="pos-sort-btn">' + (state.posSortByPrice ? "Precio ↑" : "A–Z") + '</button>' +
+      mobileHeaderHtml +
+      '<div class="row" style="gap:8px">' +
+      '<div class="search-box">' + ICONS.search + '<input class="input" id="pos-search" placeholder="Buscar producto..." value="' + esc(state.posSearch) + '"/></div>' +
+      '<button type="button" class="btn btn-outline" id="pos-sort-btn" title="Ordenar">' + ICONS.sort + '<span>' + (state.posSortByPrice ? "Precio ↑" : "A–Z") + '</span></button>' +
       '</div>' +
       '<div class="chip-row">' +
-      categories.map(c => '<button class="chip' + (state.posCategory === c ? " active" : "") + '" data-pos-cat="' + esc(c) + '">' + esc(c) + '</button>').join("") +
+      categories.map(c => '<button type="button" class="chip' + (state.posCategory === c ? " active" : "") + '" data-pos-cat="' + esc(c) + '">' + esc(c) + '</button>').join("") +
       '</div>' +
-      (!isOpen ? '<div class="closed-banner"><span><strong>Caja cerrada.</strong> Abre la caja para comenzar a vender.</span><button class="btn btn-positive btn-sm" id="pos-banner-open">Abrir Caja</button></div>' : '') +
+      (!isOpen ? '<div class="closed-banner"><div class="row" style="gap:8px;min-width:0">' + ICONS.lockOpen + '<span><strong>Caja cerrada.</strong> Abre la caja para vender.</span></div><button type="button" class="btn btn-positive btn-sm" id="pos-banner-open">Abrir Caja</button></div>' : '') +
       '<div class="pos-grid">' +
-      (products.length === 0 ? '<div class="muted" style="grid-column:1/-1;padding:30px;text-align:center">No hay productos que coincidan.</div>' :
-        products.map(p => {
+      (products.length === 0
+        ? '<div class="empty-state" style="grid-column:1/-1"><img src="/empty-crate.jpg" alt=""/><h3>Sin productos</h3><p>No hay productos que coincidan con tu búsqueda.</p></div>'
+        : products.map(p => {
           const inCart = state.cart[p.id] || 0;
           const img = safeImgSrc(p.imageFileName);
           const stockClass = p.stock <= 0 ? "out" : p.isLowStock ? "low" : "";
@@ -550,13 +686,128 @@
         }).join("")
       ) + '</div></section>';
 
-    return '<div class="pos-layout">' + cartHtml + catalogHtml + '</div>';
+    const mobileBarHtml = '<div class="pos-mobile-bar' + (admin ? " with-nav" : "") + '" id="mob-ticket-bar" role="button" tabindex="0">' +
+      '<div class="row" style="gap:10px">' + ICONS.cart +
+      '<div><div style="font-size:11.5px;opacity:0.86">' + (lines.length === 0 ? "Ticket vacío" : fmtQty(totalUnits) + " art. · " + lines.length + " prod.") + '</div>' +
+      '<strong>' + fmtMoney(total) + '</strong></div></div>' +
+      '<span class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#FFFFFF;pointer-events:none">Ver ticket</span></div>';
+
+    return '<div class="pos-layout">' + cartPaneHtml + catalogHtml + mobileBarHtml + '</div>';
+  }
+
+  function bindCartHandlers(container, prefix) {
+    container.querySelectorAll("[data-inc]").forEach(b => {
+      b.onclick = () => {
+        const pid = Number(b.getAttribute("data-inc"));
+        const p = (state.data.products || []).find(x => x.id === pid);
+        if (!p) return;
+        const next = (state.cart[pid] || 0) + 1;
+        if (next > p.stock + 0.0001) { toast("Stock máximo disponible: " + fmtQty(p.stock) + " " + p.unit, true); return; }
+        state.cart[pid] = next;
+        if (prefix === "sh-") openMobileCartSheet();
+        else render();
+      };
+    });
+    container.querySelectorAll("[data-dec]").forEach(b => {
+      b.onclick = () => {
+        const pid = Number(b.getAttribute("data-dec"));
+        const next = (state.cart[pid] || 0) - 1;
+        if (next <= 0.0001) delete state.cart[pid]; else state.cart[pid] = next;
+        if (prefix === "sh-") openMobileCartSheet();
+        else render();
+      };
+    });
+    container.querySelectorAll("[data-rm]").forEach(b => {
+      b.onclick = () => {
+        delete state.cart[Number(b.getAttribute("data-rm"))];
+        if (prefix === "sh-") openMobileCartSheet();
+        else render();
+      };
+    });
+    const clearBtn = container.querySelector("#" + prefix + "pos-clear-btn");
+    if (clearBtn) clearBtn.onclick = () => {
+      state.cart = {}; state.cartDiscount = 0; state.cartNote = ""; state.paymentMethod = "CASH"; state.splitTransfer = "";
+      if (prefix === "sh-") openMobileCartSheet(); else render();
+    };
+    const payToggle = container.querySelector("#" + prefix + "pos-pay-toggle");
+    if (payToggle) payToggle.onclick = () => {
+      state.payExpanded = !state.payExpanded;
+      payToggle.closest(".pay-collapse").classList.toggle("open", state.payExpanded);
+    };
+    container.querySelectorAll("[data-pay]").forEach(b => {
+      b.onclick = () => {
+        state.paymentMethod = b.getAttribute("data-pay");
+        if (prefix === "sh-") openMobileCartSheet(); else render();
+      };
+    });
+    const splitEl = container.querySelector("#" + prefix + "pos-split-transfer");
+    if (splitEl) splitEl.oninput = () => { state.splitTransfer = splitEl.value; };
+    const discEl = container.querySelector("#" + prefix + "pos-discount");
+    if (discEl) discEl.onchange = () => {
+      state.cartDiscount = Number(discEl.value || 0);
+      if (prefix === "sh-") openMobileCartSheet(); else render();
+    };
+    const noteEl = container.querySelector("#" + prefix + "pos-note");
+    if (noteEl) noteEl.oninput = () => { state.cartNote = noteEl.value; };
+
+    const checkoutBtn = container.querySelector("#" + prefix + "pos-checkout-btn");
+    if (checkoutBtn) checkoutBtn.onclick = async () => {
+      const items = Object.keys(state.cart).map(pid => ({ productId: Number(pid), quantity: state.cart[pid] }));
+      if (!items.length) return;
+      checkoutBtn.disabled = true;
+      try {
+        const res = await api("/api/sales", {
+          method: "POST",
+          json: {
+            items,
+            discountAmount: isAdmin() ? Number(state.cartDiscount || 0) : 0,
+            note: state.cartNote,
+            paymentMethod: state.paymentMethod,
+            transferAmount: Number(state.splitTransfer || 0)
+          }
+        });
+        state.cart = {};
+        state.cartDiscount = 0;
+        state.cartNote = "";
+        state.paymentMethod = "CASH";
+        state.splitTransfer = "";
+        state.payExpanded = false;
+        closeModal();
+        toast(res.message || "Venta cobrada");
+        await refreshState(true);
+        if (res.ticket) openTicketModal(res.ticket);
+      } catch (err) {
+        toast(err.message, true);
+        checkoutBtn.disabled = false;
+      }
+    };
+  }
+
+  function openMobileCartSheet() {
+    state.mobileCartOpen = true;
+    const { linesHtml, footerHtml } = renderCartControlsInner(true);
+    openModal(
+      '<div class="row-between" style="margin-bottom:10px"><h3 class="modal-title" style="margin:0">' + ICONS.cart + ' Ticket actual</h3>' +
+      '<button type="button" class="btn btn-outline btn-icon" style="width:38px;min-width:38px;min-height:38px" id="sh-close">' + ICONS.close + '</button></div>' +
+      '<div class="stack" style="gap:8px;max-height:42dvh;overflow-y:auto;margin-bottom:12px">' + linesHtml + '</div>' +
+      '<div class="stack" style="gap:8px">' + footerHtml + '</div>',
+      (root) => {
+        root.querySelector("#sh-close").onclick = () => { closeModal(); render(); };
+        bindCartHandlers(root, "sh-");
+      }
+    );
   }
 
   function bindPos() {
     const isOpen = !!state.data.activeCashSession;
     document.getElementById("pos-logout-btn").onclick = confirmLogout;
     document.getElementById("pos-register-btn").onclick = () => isOpen ? openCloseRegisterModal() : openStartRegisterModal();
+    const mobLogout = document.getElementById("mob-logout-btn");
+    if (mobLogout) mobLogout.onclick = confirmLogout;
+    const mobReg = document.getElementById("mob-register-btn");
+    if (mobReg) mobReg.onclick = () => isOpen ? openCloseRegisterModal() : openStartRegisterModal();
+    const mobBar = document.getElementById("mob-ticket-bar");
+    if (mobBar) mobBar.onclick = openMobileCartSheet;
     const bannerOpen = document.getElementById("pos-banner-open");
     if (bannerOpen) bannerOpen.onclick = openStartRegisterModal;
 
@@ -584,84 +835,18 @@
         render();
       };
     });
-    document.querySelectorAll("[data-inc]").forEach(b => {
-      b.onclick = () => {
-        const pid = Number(b.getAttribute("data-inc"));
-        const p = (state.data.products || []).find(x => x.id === pid);
-        if (!p) return;
-        const next = (state.cart[pid] || 0) + 1;
-        if (next > p.stock + 0.0001) { toast("Stock máximo: " + fmtQty(p.stock), true); return; }
-        state.cart[pid] = next;
-        render();
-      };
-    });
-    document.querySelectorAll("[data-dec]").forEach(b => {
-      b.onclick = () => {
-        const pid = Number(b.getAttribute("data-dec"));
-        const next = (state.cart[pid] || 0) - 1;
-        if (next <= 0.0001) delete state.cart[pid]; else state.cart[pid] = next;
-        render();
-      };
-    });
-    document.querySelectorAll("[data-rm]").forEach(b => {
-      b.onclick = () => { delete state.cart[Number(b.getAttribute("data-rm"))]; render(); };
-    });
-    const clearBtn = document.getElementById("pos-clear-btn");
-    if (clearBtn) clearBtn.onclick = () => { state.cart = {}; state.cartDiscount = 0; state.cartNote = ""; state.paymentMethod = "CASH"; state.splitTransfer = ""; render(); };
-
-    const payToggle = document.getElementById("pos-pay-toggle");
-    if (payToggle) payToggle.onclick = () => { state.payExpanded = !state.payExpanded; render(); };
-    document.querySelectorAll("[data-pay]").forEach(b => {
-      b.onclick = () => { state.paymentMethod = b.getAttribute("data-pay"); render(); };
-    });
-    const splitEl = document.getElementById("pos-split-transfer");
-    if (splitEl) splitEl.oninput = () => { state.splitTransfer = splitEl.value; };
-    const discEl = document.getElementById("pos-discount");
-    if (discEl) discEl.onchange = () => { state.cartDiscount = Number(discEl.value || 0); render(); };
-    const noteEl = document.getElementById("pos-note");
-    if (noteEl) noteEl.oninput = () => { state.cartNote = noteEl.value; };
-
-    const checkoutBtn = document.getElementById("pos-checkout-btn");
-    if (checkoutBtn) checkoutBtn.onclick = async () => {
-      const items = Object.keys(state.cart).map(pid => ({ productId: Number(pid), quantity: state.cart[pid] }));
-      if (!items.length) return;
-      checkoutBtn.disabled = true;
-      try {
-        const res = await api("/api/sales", {
-          method: "POST",
-          json: {
-            items,
-            discountAmount: isAdmin() ? Number(state.cartDiscount || 0) : 0,
-            note: state.cartNote,
-            paymentMethod: state.paymentMethod,
-            transferAmount: Number(state.splitTransfer || 0)
-          }
-        });
-        state.cart = {};
-        state.cartDiscount = 0;
-        state.cartNote = "";
-        state.paymentMethod = "CASH";
-        state.splitTransfer = "";
-        state.payExpanded = false;
-        toast(res.message || "Venta registrada");
-        await refreshState(true);
-        if (res.ticket) openTicketModal(res.ticket);
-      } catch (err) {
-        toast(err.message, true);
-        checkoutBtn.disabled = false;
-      }
-    };
+    bindCartHandlers(document, "");
   }
 
   function openStartRegisterModal() {
     openModal(
-      '<h3 class="modal-title">Abrir Caja</h3>' +
+      '<h3 class="modal-title">' + ICONS.lockOpen + ' Abrir Caja</h3>' +
       '<div class="field"><label>Fondo inicial en efectivo (' + curCode() + ')</label>' +
-      '<input class="input" id="reg-open-cash" type="number" min="0" step="0.01" value="0"/></div>' +
+      '<input class="input tabular" id="reg-open-cash" type="number" min="0" step="0.01" value="0"/></div>' +
       '<div class="field"><label>Nota opcional</label><input class="input" id="reg-open-note" placeholder="Ej. Turno mañana"/></div>' +
       '<div class="modal-actions">' +
-      '<button class="btn btn-outline" id="reg-cancel">Cancelar</button>' +
-      '<button class="btn btn-positive" id="reg-save">Abrir Caja</button></div>',
+      '<button type="button" class="btn btn-outline" id="reg-cancel">Cancelar</button>' +
+      '<button type="button" class="btn btn-positive" id="reg-save">Abrir Caja</button></div>',
       (root) => {
         root.querySelector("#reg-cancel").onclick = closeModal;
         root.querySelector("#reg-save").onclick = async () => {
@@ -673,9 +858,7 @@
                 note: root.querySelector("#reg-open-note").value.trim()
               }
             });
-            closeModal();
-            toast("Caja abierta correctamente.");
-            await refreshState(true);
+            closeModal(); toast("Caja abierta correctamente."); await refreshState(true);
           } catch (err) { toast(err.message, true); }
         };
       }
@@ -685,25 +868,25 @@
   function openCloseRegisterModal() {
     const pv = state.data.shiftPreview || {};
     openModal(
-      '<h3 class="modal-title">Cerrar Caja</h3>' +
+      '<h3 class="modal-title">' + ICONS.closure + ' Cerrar Caja</h3>' +
       '<div class="stack" style="gap:8px;margin-bottom:12px">' +
-      '<div class="list-item"><span>Fondo inicial</span><strong>' + fmtMoney(pv.openingCash) + '</strong></div>' +
-      '<div class="list-item"><span>Ventas del turno (' + (pv.saleTicketsCount || 0) + ' tickets)</span><strong>' + fmtMoney(pv.totalSales) + '</strong></div>' +
-      '<div class="list-item"><span>Efectivo esperado en caja</span><strong style="color:var(--positive)">' + fmtMoney(pv.expectedCash) + '</strong></div>' +
-      '<div class="list-item"><span>Transferencias recibidas</span><strong>' + fmtMoney(pv.transferSales) + '</strong></div>' +
+      '<div class="list-item"><span>Fondo inicial</span><strong class="tabular">' + fmtMoney(pv.openingCash) + '</strong></div>' +
+      '<div class="list-item"><span>Ventas del turno (' + (pv.saleTicketsCount || 0) + ' tickets)</span><strong class="tabular">' + fmtMoney(pv.totalSales) + '</strong></div>' +
+      '<div class="list-item"><span>Efectivo esperado en caja</span><strong class="tabular" style="color:var(--positive)">' + fmtMoney(pv.expectedCash) + '</strong></div>' +
+      '<div class="list-item"><span>Transferencias recibidas</span><strong class="tabular">' + fmtMoney(pv.transferSales) + '</strong></div>' +
       '</div>' +
       '<div class="field"><label>Efectivo contado físicamente (' + curCode() + ')</label>' +
-      '<input class="input" id="reg-counted" type="number" min="0" step="0.01" placeholder="Opcional"/></div>' +
+      '<input class="input tabular" id="reg-counted" type="number" min="0" step="0.01" placeholder="Opcional"/></div>' +
       '<div class="field"><label>Nota de cierre</label><input class="input" id="reg-close-note" placeholder="Observaciones"/></div>' +
       '<div class="modal-actions">' +
-      '<button class="btn btn-outline" id="reg-cancel">Cancelar</button>' +
-      '<button class="btn btn-primary" id="reg-save">Confirmar Cierre</button></div>',
+      '<button type="button" class="btn btn-outline" id="reg-cancel">Cancelar</button>' +
+      '<button type="button" class="btn btn-primary" id="reg-save">Confirmar Cierre</button></div>',
       (root) => {
         root.querySelector("#reg-cancel").onclick = closeModal;
         root.querySelector("#reg-save").onclick = async () => {
           const rawCounted = root.querySelector("#reg-counted").value;
           try {
-            const res = await api("/api/register/close", {
+            await api("/api/register/close", {
               method: "POST",
               json: {
                 openingCash: pv.openingCash || 0,
@@ -711,9 +894,7 @@
                 note: root.querySelector("#reg-close-note").value.trim()
               }
             });
-            closeModal();
-            toast("Cierre de caja guardado.");
-            await refreshState(true);
+            closeModal(); toast("Cierre de caja guardado."); await refreshState(true);
           } catch (err) { toast(err.message, true); }
         };
       }
@@ -722,21 +903,21 @@
 
   function openTicketModal(ticket) {
     const itemsHtml = (ticket.items || []).map(it =>
-      '<div class="row-between" style="font-size:13px"><span>' + fmtQty(it.quantity) + '× ' + esc(it.name) + '</span><strong>' + fmtMoney(it.lineTotal) + '</strong></div>'
+      '<div class="row-between" style="font-size:13.5px"><span>' + fmtQty(it.quantity) + '× ' + esc(it.name) + '</span><strong class="tabular">' + fmtMoney(it.lineTotal) + '</strong></div>'
     ).join("");
     openModal(
-      '<h3 class="modal-title">Ticket ' + esc(ticket.ticketNumber) + '</h3>' +
-      '<div class="muted" style="margin-bottom:8px">' + fmtDateTime(ticket.timestamp) + ' · ' + esc(ticket.cashierName) + '</div>' +
-      '<div class="stack" style="gap:6px;padding:12px;background:var(--surface-low);border-radius:12px;border:1px solid var(--border)">' +
+      '<h3 class="modal-title">' + ICONS.print + ' Ticket ' + esc(ticket.ticketNumber) + '</h3>' +
+      '<div class="muted" style="margin-bottom:10px">' + fmtDateTime(ticket.timestamp) + ' · ' + esc(ticket.cashierName) + '</div>' +
+      '<div class="stack" style="gap:7px;padding:13px;background:var(--surface-low);border-radius:14px;border:1px solid var(--border)">' +
       itemsHtml +
       '<hr style="border:none;border-top:1px dashed var(--border);margin:4px 0"/>' +
-      '<div class="row-between"><strong>TOTAL</strong><strong style="font-size:18px;color:var(--primary)">' + fmtMoney(ticket.total) + '</strong></div>' +
-      '<div class="tiny">Método: ' + esc(ticket.paymentMethodLabel) + ' · Efectivo: ' + fmtMoney(ticket.cashAmount) + ' · Transf.: ' + fmtMoney(ticket.transferAmount) + '</div>' +
+      '<div class="row-between"><strong>TOTAL</strong><strong class="tabular" style="font-size:19px;color:var(--primary)">' + fmtMoney(ticket.total) + '</strong></div>' +
+      '<div class="tiny tabular">Método: ' + esc(ticket.paymentMethodLabel) + ' · Efectivo: ' + fmtMoney(ticket.cashAmount) + ' · Transf.: ' + fmtMoney(ticket.transferAmount) + '</div>' +
       (ticket.note ? '<div class="tiny">Nota: ' + esc(ticket.note) + '</div>' : '') +
       '</div>' +
       '<div class="modal-actions">' +
-      '<button class="btn btn-outline" id="tk-close">Cerrar</button>' +
-      '<button class="btn btn-primary" id="tk-print">Imprimir Ticket</button></div>',
+      '<button type="button" class="btn btn-outline" id="tk-close">Cerrar</button>' +
+      '<button type="button" class="btn btn-primary" id="tk-print">' + ICONS.print + '<span>Imprimir Ticket</span></button></div>',
       (root) => {
         root.querySelector("#tk-close").onclick = closeModal;
         root.querySelector("#tk-print").onclick = () => printTicket(ticket);
@@ -746,8 +927,7 @@
 
   function printTicket(ticket) {
     const s = state.data.settings;
-    const pr = document.getElementById("print-root");
-    pr.innerHTML = '<div class="print-ticket">' +
+    document.getElementById("print-root").innerHTML = '<div class="print-ticket">' +
       '<div style="text-align:center"><strong>' + esc(s.businessName) + '</strong><br/>' +
       (s.address ? esc(s.address) + '<br/>' : '') +
       (s.phone ? 'Tel: ' + esc(s.phone) + '<br/>' : '') +
@@ -766,7 +946,7 @@
     window.print();
   }
 
-  /* ----- HOME (INICIO) ----- */
+  /* ===================== HOME (INICIO) ===================== */
   function renderHome() {
     const d = state.data;
     const ts = d.todaySummary || {};
@@ -776,58 +956,68 @@
     return '<div class="page-wrap stack">' +
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + esc(d.settings.businessName) + '</h1>' +
-      '<p class="page-sub">Resumen en tiempo real · ' + esc(d.todayKey) + '</p></div>' +
+      '<p class="page-sub">Hoy · ' + esc(d.todayKey) + '</p></div>' +
       '<div class="header-actions">' +
       '<span data-live-pill class="live-pill' + (state.online ? "" : " offline") + '"><span class="live-dot' + (state.online ? "" : " offline") + '"></span>' + (state.online ? "En línea · tiempo real" : "Reconectando...") + '</span>' +
-      '<button class="btn btn-primary btn-sm" id="home-new-prod">+ Nuevo producto</button>' +
+      '<button type="button" class="btn btn-soft btn-sm" id="home-print-day">' + ICONS.print + '<span>Imprimir</span></button>' +
       '</div></div>' +
-      '<div class="hero">' +
-      '<div class="hero-label">Ganancia neta de hoy</div>' +
+
+      '<div class="hero anim-card">' +
+      '<img src="/banner.jpg" alt="" class="hero-bg"/>' +
+      '<div class="hero-scrim"></div>' +
+      '<div class="hero-inner">' +
+      '<span class="hero-pill">' + ICONS.trend + ' Ganancia neta de hoy</span>' +
       '<div class="hero-amount">' + fmtMoney(ts.netProfit) + '</div>' +
       '<div class="hero-stats">' +
       '<div class="hero-stat"><small>Ventas hoy</small><strong>' + fmtMoney(ts.salesRevenue) + '</strong></div>' +
       '<div class="hero-stat"><small>Mermas hoy</small><strong>' + fmtMoney(ts.shrinkageCost) + '</strong></div>' +
       '<div class="hero-stat"><small>Margen neto</small><strong>' + Math.round(ts.profitMarginPercent || 0) + '%</strong></div>' +
+      '</div></div></div>' +
+
+      '<div class="card anim-card">' +
+      '<div class="row-between wrap"><div class="row" style="gap:10px"><span class="icon-box">' + ICONS.cash + '</span>' +
+      '<div><h2 class="card-title" style="margin:0">Dinero total en caja hoy</h2><div class="tiny">Desglose por método de pago</div></div></div>' +
+      '<strong class="tabular" style="font-size:21px;color:var(--primary)">' + fmtMoney(ts.salesRevenue) + '</strong></div>' +
+      '<div class="cash-split-grid">' +
+      '<div class="split-tile"><span class="icon-box pos">' + ICONS.cash + '</span><div><small>Efectivo</small><strong>' + fmtMoney(ts.cashSales) + '</strong></div></div>' +
+      '<div class="split-tile"><span class="icon-box">' + ICONS.bank + '</span><div><small>Transferencia</small><strong>' + fmtMoney(ts.transferSales) + '</strong></div></div>' +
       '</div></div>' +
-      '<div class="card">' +
-      '<div class="row-between"><h2 class="card-title" style="margin:0">Dinero total en caja hoy</h2>' +
-      '<strong style="font-size:20px;color:var(--primary)">' + fmtMoney(ts.salesRevenue) + '</strong></div>' +
-      '<div class="split-bar">' +
-      '<div class="split-pill"><small>Efectivo</small><strong>' + fmtMoney(ts.cashSales) + '</strong></div>' +
-      '<div class="split-pill"><small>Transferencia</small><strong>' + fmtMoney(ts.transferSales) + '</strong></div>' +
-      '</div></div>' +
+
       '<div class="grid-4">' +
       '<div class="kpi-card"><div class="kpi-label">Productos</div><div class="kpi-value">' + (ov.productCount || 0) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">Stock bajo</div><div class="kpi-value warn">' + (ov.lowStockCount || 0) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">Valor inventario</div><div class="kpi-value">' + fmtMoney(ov.inventoryCostValue) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">Ganancia potencial</div><div class="kpi-value pos">' + fmtMoney(ov.potentialProfit) + '</div></div>' +
       '</div>' +
-      '<div class="card"><h2 class="card-title">Acciones rápidas</h2><div class="row wrap">' +
-      '<button class="btn btn-primary" data-home-move="SALE">Registrar venta</button>' +
-      '<button class="btn btn-positive" data-home-move="RESTOCK">Entrada / Surtido</button>' +
-      '<button class="btn btn-outline" data-home-move="ADJUSTMENT_OUT">Rebaja manual</button>' +
-      '<button class="btn btn-danger" data-home-move="SHRINKAGE">Registrar merma</button>' +
-      '</div></div>' +
+
+      '<div class="quick-actions-grid">' +
+      '<button type="button" class="qa-tile" data-home-move="SALE"><span class="icon-box">' + ICONS.pos + '</span><span>Vender</span></button>' +
+      '<button type="button" class="qa-tile" data-home-move="RESTOCK"><span class="icon-box pos">' + ICONS.plus + '</span><span>Surtir</span></button>' +
+      '<button type="button" class="qa-tile" data-home-move="ADJUSTMENT_OUT"><span class="icon-box warn">' + ICONS.minus + '</span><span>Rebajar</span></button>' +
+      '<button type="button" class="qa-tile" data-home-move="SHRINKAGE"><span class="icon-box err">' + ICONS.warn + '</span><span>Merma</span></button>' +
+      '</div>' +
+
       '<div class="grid-2">' +
-      '<div class="card"><h2 class="card-title">Alertas de stock bajo</h2>' +
-      (lowStock.length === 0 ? '<p class="muted">Todo el inventario tiene buen nivel.</p>' :
+      '<div class="card"><h2 class="card-title">' + ICONS.warn + ' Alertas de stock bajo</h2>' +
+      (lowStock.length === 0 ? '<p class="muted">Todo el inventario tiene buen nivel de existencias.</p>' :
         '<div class="stack" style="gap:8px">' + lowStock.map(p =>
-          '<div class="list-item"><div><strong>' + esc(p.name) + '</strong><div class="tiny">' + fmtQty(p.stock) + ' / mín. ' + fmtQty(p.minStock) + ' ' + esc(p.unit) + '</div></div>' +
-          '<button class="btn btn-soft btn-sm" data-restock="' + p.id + '">Surtir</button></div>'
+          '<div class="list-item"><div><strong>' + esc(p.name) + '</strong><div class="tiny tabular">' + fmtQty(p.stock) + ' / mín. ' + fmtQty(p.minStock) + ' ' + esc(p.unit) + '</div></div>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-restock="' + p.id + '">Surtir</button></div>'
         ).join("") + '</div>'
       ) + '</div>' +
-      '<div class="card"><h2 class="card-title">Movimientos recientes de hoy</h2>' +
-      (movs.length === 0 ? '<p class="muted">Aún no hay movimientos hoy.</p>' :
+      '<div class="card"><h2 class="card-title">' + ICONS.reports + ' Movimientos de hoy</h2>' +
+      (movs.length === 0 ? '<div class="empty-state" style="padding:14px"><img src="/empty-crate.jpg" alt="" style="width:118px;height:88px"/><p>Registra una venta, entrada o merma para ver el resumen del día.</p></div>' :
         '<div class="stack" style="gap:8px">' + movs.map(m =>
           '<div class="list-item"><div><strong>' + esc(m.productName) + '</strong> <span class="badge ' + (m.type === "SALE" ? "sale" : m.type === "SHRINKAGE" ? "shrink" : "primary") + '">' + esc(m.typeBadge) + '</span>' +
-          '<div class="tiny">' + fmtTime(m.timestamp) + ' · ' + fmtQty(m.quantity) + ' ' + esc(m.unit) + (m.performedBy ? ' · ' + esc(m.performedBy) : '') + '</div></div>' +
-          '<strong>' + fmtMoney(m.totalAmount) + '</strong></div>'
+          '<div class="tiny tabular">' + fmtTime(m.timestamp) + ' · ' + fmtQty(m.quantity) + ' ' + esc(m.unit) + (m.performedBy ? ' · ' + esc(m.performedBy) : '') + '</div></div>' +
+          '<strong class="tabular">' + fmtMoney(m.totalAmount) + '</strong></div>'
         ).join("") + '</div>'
       ) + '</div></div></div>';
   }
 
   function bindHome() {
-    document.getElementById("home-new-prod").onclick = () => openProductModal(null);
+    const pBtn = document.getElementById("home-print-day");
+    if (pBtn) pBtn.onclick = printDailyReport;
     document.querySelectorAll("[data-home-move]").forEach(b => {
       b.onclick = () => openMovementModal(null, b.getAttribute("data-home-move"));
     });
@@ -839,7 +1029,7 @@
     });
   }
 
-  /* ----- INVENTORY (INVENTARIO) ----- */
+  /* ===================== INVENTORY (INVENTARIO) ===================== */
   function renderInventory() {
     const d = state.data;
     const cats = ["Todas"].concat((d.categories || []).map(c => c.name));
@@ -854,36 +1044,38 @@
       '<div class="page-header">' +
       '<div><h1 class="page-title">Inventario</h1><p class="page-sub">' + (d.products || []).length + ' producto(s) registrados</p></div>' +
       '<div class="header-actions">' +
-      '<button class="btn btn-outline btn-sm" id="inv-print-btn">Imprimir inventario</button>' +
-      '<button class="btn btn-primary btn-sm" id="inv-add-btn">+ Nuevo producto</button>' +
+      '<button type="button" class="btn btn-outline btn-sm" id="inv-print-btn">' + ICONS.print + '<span>Imprimir</span></button>' +
       '</div></div>' +
       '<div class="card stack" style="gap:10px">' +
-      '<div class="row wrap"><input class="input" id="inv-search" placeholder="Buscar producto o categoría..." value="' + esc(state.invSearch) + '" style="flex:1;min-width:200px"/>' +
-      '<button class="chip' + (state.invLowOnly ? " active" : "") + '" id="inv-low-toggle">Solo stock bajo</button></div>' +
-      '<div class="chip-row">' + cats.map(c => '<button class="chip' + (state.invCategory === c ? " active" : "") + '" data-inv-cat="' + esc(c) + '">' + esc(c) + '</button>').join("") + '</div>' +
+      '<div class="row wrap">' +
+      '<div class="search-box">' + ICONS.search + '<input class="input" id="inv-search" placeholder="Buscar producto o categoría..." value="' + esc(state.invSearch) + '"/></div>' +
+      '<button type="button" class="chip' + (state.invLowOnly ? " active" : "") + '" id="inv-low-toggle">' + ICONS.warn + '<span>Solo stock bajo</span></button></div>' +
+      '<div class="chip-row">' + cats.map(c => '<button type="button" class="chip' + (state.invCategory === c ? " active" : "") + '" data-inv-cat="' + esc(c) + '">' + esc(c) + '</button>').join("") + '</div>' +
       '</div>' +
       '<div class="grid-2">' +
-      (list.length === 0 ? '<div class="card muted" style="grid-column:1/-1;text-align:center">No se encontraron productos.</div>' :
-        list.map(p => {
+      (list.length === 0
+        ? '<div class="card" style="grid-column:1/-1"><div class="empty-state"><img src="/empty-crate.jpg" alt=""/><h3>Tu inventario está listo</h3><p>Agrega tu primer producto o cambia los filtros de búsqueda.</p></div></div>'
+        : list.map(p => {
           const img = safeImgSrc(p.imageFileName);
+          const color = categoryColor(p.category);
           return '<div class="prod-row">' +
-            '<div class="prod-thumb">' + (img ? '<img src="' + img + '" alt=""/>' : esc(p.name.charAt(0).toUpperCase())) + '</div>' +
+            '<div class="prod-thumb" style="' + (img ? "" : "background:" + color + "1A;color:" + color + ";border-color:" + color + "33") + '">' +
+            (img ? '<img src="' + img + '" alt="" loading="lazy"/>' : ICONS.inventory) + '</div>' +
             '<div style="flex:1;min-width:0">' +
             '<div class="row-between"><strong style="font-size:15px">' + esc(p.name) + '</strong>' +
-            '<span class="badge ' + (p.stock <= 0 ? "shrink" : p.isLowStock ? "warn" : "primary") + '">' + fmtQty(p.stock) + ' ' + esc(p.unit) + '</span></div>' +
-            '<div class="tiny" style="margin:2px 0 6px">' + esc(p.category) + ' · Costo: ' + fmtMoney(p.costPrice) + ' · Venta: <strong>' + fmtMoney(p.salePrice) + '</strong> · Margen: ' + Math.round(p.marginPercent || 0) + '%</div>' +
+            '<span class="badge tabular ' + (p.stock <= 0 ? "shrink" : p.isLowStock ? "warn" : "primary") + '">' + fmtQty(p.stock) + ' ' + esc(p.unit) + '</span></div>' +
+            '<div class="tiny tabular" style="margin:3px 0 8px">' + esc(p.category) + ' · Costo: ' + fmtMoney(p.costPrice) + ' · Venta: <strong>' + fmtMoney(p.salePrice) + '</strong> · Margen: ' + Math.round(p.marginPercent || 0) + '%</div>' +
             '<div class="row wrap" style="gap:6px">' +
-            '<button class="btn btn-outline btn-sm" data-edit="' + p.id + '">Editar</button>' +
-            '<button class="btn btn-positive btn-sm" data-mv-type="RESTOCK" data-mv-id="' + p.id + '">Surtir</button>' +
-            '<button class="btn btn-soft btn-sm" data-mv-type="SALE" data-mv-id="' + p.id + '">Vender</button>' +
-            '<button class="btn btn-danger btn-sm" data-mv-type="SHRINKAGE" data-mv-id="' + p.id + '">Merma</button>' +
+            '<button type="button" class="btn btn-outline btn-sm" data-edit="' + p.id + '">' + ICONS.edit + '<span>Editar</span></button>' +
+            '<button type="button" class="btn btn-positive btn-sm" data-mv-type="RESTOCK" data-mv-id="' + p.id + '">Surtir</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-mv-type="SALE" data-mv-id="' + p.id + '">Vender</button>' +
+            '<button type="button" class="btn btn-danger btn-sm" data-mv-type="SHRINKAGE" data-mv-id="' + p.id + '">Merma</button>' +
             '</div></div></div>';
         }).join("")
       ) + '</div></div>';
   }
 
   function bindInventory() {
-    document.getElementById("inv-add-btn").onclick = () => openProductModal(null);
     document.getElementById("inv-print-btn").onclick = printInventoryReport;
     document.getElementById("inv-low-toggle").onclick = () => { state.invLowOnly = !state.invLowOnly; render(); };
     const s = document.getElementById("inv-search");
@@ -914,29 +1106,26 @@
     const existingImg = product ? safeImgSrc(product.imageFileName) : "";
 
     openModal(
-      '<h3 class="modal-title">' + (isEdit ? "Editar producto" : "Nuevo producto") + '</h3>' +
+      '<h3 class="modal-title">' + (isEdit ? ICONS.edit : ICONS.plus) + ' ' + (isEdit ? "Editar producto" : "Nuevo producto") + '</h3>' +
       '<div class="field"><label>Foto del producto (opcional)</label>' +
-      '<div class="row" style="gap:10px"><div class="prod-thumb" id="pm-preview">' + (existingImg ? '<img src="' + existingImg + '"/>' : "📷") + '</div>' +
+      '<div class="row" style="gap:12px"><div class="prod-thumb" id="pm-preview">' + (existingImg ? '<img src="' + existingImg + '"/>' : ICONS.camera) + '</div>' +
       '<div class="stack" style="gap:6px;flex:1"><input type="file" id="pm-file" accept="image/*"/>' +
-      (existingImg ? '<button type="button" class="btn btn-danger btn-sm" id="pm-rm-photo">Quitar foto</button>' : '') + '</div></div></div>' +
+      (existingImg ? '<button type="button" class="btn btn-danger btn-sm" id="pm-rm-photo">' + ICONS.trash + '<span>Quitar foto</span></button>' : '') + '</div></div></div>' +
       '<div class="field"><label>Nombre</label><input class="input" id="pm-name" value="' + esc(product ? product.name : "") + '"/></div>' +
       '<div class="grid-2">' +
       '<div class="field"><label>Categoría</label><select class="select" id="pm-cat">' + cats.map(c => '<option' + (product && product.category === c ? " selected" : "") + '>' + esc(c) + '</option>').join("") + '</select></div>' +
-      '<div class="field"><label>Unidad</label><select class="select" id="pm-unit">' + units.map(u => '<option' + (product && product.unit === u ? " selected" : "") + '>' + esc(u) + '</option>').join("") + '</select></div>' +
-      '</div>' +
+      '<div class="field"><label>Unidad</label><select class="select" id="pm-unit">' + units.map(u => '<option' + (product && product.unit === u ? " selected" : "") + '>' + esc(u) + '</option>').join("") + '</select></div></div>' +
       '<div class="grid-2">' +
-      '<div class="field"><label>Precio costo (' + curCode() + ')</label><input class="input" id="pm-cost" type="number" min="0" step="0.01" value="' + esc(product ? product.costPrice : "") + '"/></div>' +
-      '<div class="field"><label>Precio venta (' + curCode() + ')</label><input class="input" id="pm-sale" type="number" min="0" step="0.01" value="' + esc(product ? product.salePrice : "") + '"/></div>' +
-      '</div>' +
+      '<div class="field"><label>Precio costo (' + curCode() + ')</label><input class="input tabular" id="pm-cost" type="number" min="0" step="0.01" value="' + esc(product ? product.costPrice : "") + '"/></div>' +
+      '<div class="field"><label>Precio venta (' + curCode() + ')</label><input class="input tabular" id="pm-sale" type="number" min="0" step="0.01" value="' + esc(product ? product.salePrice : "") + '"/></div></div>' +
       '<div class="grid-2">' +
-      (isEdit ? '' : '<div class="field"><label>Stock inicial</label><input class="input" id="pm-stock" type="number" min="0" step="0.01" value="0"/></div>') +
-      '<div class="field"><label>Stock mínimo (alerta)</label><input class="input" id="pm-min" type="number" min="0" step="0.01" value="' + esc(product ? product.minStock : "5") + '"/></div>' +
-      '</div>' +
+      (isEdit ? '' : '<div class="field"><label>Stock inicial</label><input class="input tabular" id="pm-stock" type="number" min="0" step="0.01" value="0"/></div>') +
+      '<div class="field"><label>Stock mínimo (alerta)</label><input class="input tabular" id="pm-min" type="number" min="0" step="0.01" value="' + esc(product ? product.minStock : "5") + '"/></div></div>' +
       '<div class="field"><label>Notas</label><input class="input" id="pm-notes" value="' + esc(product ? product.notes : "") + '"/></div>' +
       '<div class="modal-actions">' +
-      (isEdit ? '<button class="btn btn-danger" id="pm-del" style="margin-right:auto">Eliminar</button>' : '') +
-      '<button class="btn btn-outline" id="pm-cancel">Cancelar</button>' +
-      '<button class="btn btn-primary" id="pm-save">Guardar</button></div>',
+      (isEdit ? '<button type="button" class="btn btn-danger" id="pm-del" style="margin-right:auto">' + ICONS.trash + '<span>Eliminar</span></button>' : '') +
+      '<button type="button" class="btn btn-outline" id="pm-cancel">Cancelar</button>' +
+      '<button type="button" class="btn btn-primary" id="pm-save">Guardar</button></div>',
       (root) => {
         root.querySelector("#pm-cancel").onclick = closeModal;
         const fileIn = root.querySelector("#pm-file");
@@ -952,14 +1141,12 @@
           reader.readAsDataURL(f);
         };
         const rmBtn = root.querySelector("#pm-rm-photo");
-        if (rmBtn) rmBtn.onclick = () => { removePhoto = true; photoBase64 = ""; root.querySelector("#pm-preview").textContent = "📷"; };
+        if (rmBtn) rmBtn.onclick = () => { removePhoto = true; photoBase64 = ""; root.querySelector("#pm-preview").innerHTML = ICONS.camera; };
         const delBtn = root.querySelector("#pm-del");
         if (delBtn) delBtn.onclick = async () => {
           if (!confirm("¿Eliminar \"" + product.name + "\" del catálogo?")) return;
-          try {
-            await api("/api/products/" + product.id, { method: "DELETE" });
-            closeModal(); toast("Producto eliminado."); await refreshState(true);
-          } catch (err) { toast(err.message, true); }
+          try { await api("/api/products/" + product.id, { method: "DELETE" }); closeModal(); toast("Producto eliminado."); await refreshState(true); }
+          catch (err) { toast(err.message, true); }
         };
         root.querySelector("#pm-save").onclick = async () => {
           const payload = {
@@ -991,7 +1178,7 @@
     const shrinkReasons = state.data.shrinkageReasons || [];
     const reduceReasons = state.data.reduceReasons || [];
     openModal(
-      '<h3 class="modal-title">Registrar movimiento</h3>' +
+      '<h3 class="modal-title">' + ICONS.inventory + ' Registrar movimiento</h3>' +
       '<div class="field"><label>Producto</label><select class="select" id="mv-prod">' +
       prods.map(p => '<option value="' + p.id + '"' + (p.id === selId ? " selected" : "") + '>' + esc(p.name) + ' (' + fmtQty(p.stock) + ' ' + esc(p.unit) + ')</option>').join("") + '</select></div>' +
       '<div class="field"><label>Tipo</label><select class="select" id="mv-type">' +
@@ -999,13 +1186,12 @@
       '<option value="RESTOCK"' + (initialType === "RESTOCK" ? " selected" : "") + '>Entrada / Surtido</option>' +
       '<option value="ADJUSTMENT_OUT"' + (initialType === "ADJUSTMENT_OUT" ? " selected" : "") + '>Rebaja manual</option>' +
       '<option value="SHRINKAGE"' + (initialType === "SHRINKAGE" ? " selected" : "") + '>Merma</option>' +
-      '<option value="ADJUSTMENT_IN"' + (initialType === "ADJUSTMENT_IN" ? " selected" : "") + '>Ajuste positivo</option>' +
-      '</select></div>' +
-      '<div class="field"><label>Cantidad</label><input class="input" id="mv-qty" type="number" min="0.01" step="0.01" value="1"/></div>' +
-      '<div class="field" id="mv-reason-wrap"><label>Motivo / nota</label><select class="select" id="mv-reason-sel"></select>' +
+      '<option value="ADJUSTMENT_IN"' + (initialType === "ADJUSTMENT_IN" ? " selected" : "") + '>Ajuste positivo</option></select></div>' +
+      '<div class="field"><label>Cantidad</label><input class="input tabular" id="mv-qty" type="number" min="0.01" step="0.01" value="1"/></div>' +
+      '<div class="field"><label>Motivo / nota</label><select class="select" id="mv-reason-sel"></select>' +
       '<input class="input" id="mv-reason" placeholder="Detalle opcional" style="margin-top:6px"/></div>' +
-      '<div class="modal-actions"><button class="btn btn-outline" id="mv-cancel">Cancelar</button>' +
-      '<button class="btn btn-primary" id="mv-save">Guardar</button></div>',
+      '<div class="modal-actions"><button type="button" class="btn btn-outline" id="mv-cancel">Cancelar</button>' +
+      '<button type="button" class="btn btn-primary" id="mv-save">Guardar</button></div>',
       (root) => {
         const typeEl = root.querySelector("#mv-type");
         const reasonSel = root.querySelector("#mv-reason-sel");
@@ -1015,8 +1201,7 @@
           reasonSel.style.display = list.length ? "block" : "none";
           reasonSel.innerHTML = list.map(r => '<option>' + esc(r) + '</option>').join("");
         }
-        typeEl.onchange = syncReasons;
-        syncReasons();
+        typeEl.onchange = syncReasons; syncReasons();
         root.querySelector("#mv-cancel").onclick = closeModal;
         root.querySelector("#mv-save").onclick = async () => {
           const t = typeEl.value;
@@ -1040,7 +1225,7 @@
     );
   }
 
-  /* ----- REPORTS (REPORTES) ----- */
+  /* ===================== REPORTS (REPORTES) ===================== */
   function renderReports() {
     const d = state.data;
     const s = d.selectedDaySummary || {};
@@ -1056,71 +1241,74 @@
       return okType && okQ;
     });
 
-    const chartSvg = '<svg viewBox="0 0 420 150" style="width:100%;height:150px;display:block">' +
+    const chartSvg = '<svg viewBox="0 0 420 154" style="width:100%;height:156px;display:block">' +
+      '<line x1="8" y1="122" x2="412" y2="122" stroke="var(--border)" stroke-width="1"/>' +
       trend.map((pt, idx) => {
         const x = 18 + idx * 58;
         const hSales = Math.max(2, ((pt.sales || 0) / maxTrend) * 105);
         const hNet = Math.max(2, (Math.max(0, pt.netProfit || 0) / maxTrend) * 105);
         const hSh = Math.max(2, ((pt.shrinkage || 0) / maxTrend) * 105);
-        return '<rect x="' + x + '" y="' + (120 - hSales) + '" width="12" height="' + hSales + '" rx="3" fill="var(--primary)"/>' +
-          '<rect x="' + (x + 14) + '" y="' + (120 - hNet) + '" width="12" height="' + hNet + '" rx="3" fill="var(--positive)"/>' +
-          '<rect x="' + (x + 28) + '" y="' + (120 - hSh) + '" width="12" height="' + hSh + '" rx="3" fill="var(--error)"/>' +
-          '<text x="' + (x + 20) + '" y="138" font-size="11" fill="var(--muted)" text-anchor="middle">' + esc(pt.label) + '</text>';
+        const delay = (idx * 45) + "ms";
+        return '<rect class="chart-bar" style="animation-delay:' + delay + '" x="' + x + '" y="' + (122 - hSales) + '" width="12" height="' + hSales + '" rx="4" fill="var(--primary)"><title>' + esc(pt.label) + ' Ventas: ' + fmtMoney(pt.sales) + '</title></rect>' +
+          '<rect class="chart-bar" style="animation-delay:' + delay + '" x="' + (x + 14) + '" y="' + (122 - hNet) + '" width="12" height="' + hNet + '" rx="4" fill="var(--positive)"><title>' + esc(pt.label) + ' Ganancia: ' + fmtMoney(pt.netProfit) + '</title></rect>' +
+          '<rect class="chart-bar" style="animation-delay:' + delay + '" x="' + (x + 28) + '" y="' + (122 - hSh) + '" width="12" height="' + hSh + '" rx="4" fill="var(--error)"><title>' + esc(pt.label) + ' Mermas: ' + fmtMoney(pt.shrinkage) + '</title></rect>' +
+          '<text x="' + (x + 20) + '" y="142" font-size="11.5" font-weight="600" fill="var(--muted)" text-anchor="middle">' + esc(pt.label) + '</text>';
       }).join("") + '</svg>';
 
     return '<div class="page-wrap stack">' +
       '<div class="page-header">' +
       '<div><h1 class="page-title">Reportes</h1><p class="page-sub">Análisis financiero y cierres de caja</p></div>' +
       '<div class="header-actions">' +
-      '<button class="btn btn-outline btn-sm" id="rep-prev">◀</button>' +
-      '<input type="date" class="input" id="rep-date" value="' + esc(d.selectedDateKey) + '" style="width:auto;min-height:36px"/>' +
-      '<button class="btn btn-outline btn-sm" id="rep-next">▶</button>' +
-      '<button class="btn btn-primary btn-sm" id="rep-print">Imprimir</button>' +
+      '<button type="button" class="btn btn-outline btn-icon" id="rep-prev" aria-label="Día anterior">' + ICONS.chevLeft + '</button>' +
+      '<input type="date" class="input" id="rep-date" value="' + esc(d.selectedDateKey) + '" style="width:auto;min-height:42px"/>' +
+      '<button type="button" class="btn btn-outline btn-icon" id="rep-next" aria-label="Día siguiente">' + ICONS.chevRight + '</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" id="rep-print">' + ICONS.print + '<span>Imprimir</span></button>' +
       '</div></div>' +
       '<div class="grid-4">' +
-      '<div class="kpi-card"><div class="kpi-label">Ventas</div><div class="kpi-value">' + fmtMoney(s.salesRevenue) + '</div><div class="tiny">Efectivo: ' + fmtMoney(s.cashSales) + ' · Transf.: ' + fmtMoney(s.transferSales) + '</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">Ventas</div><div class="kpi-value">' + fmtMoney(s.salesRevenue) + '</div><div class="tiny tabular">Efect.: ' + fmtMoney(s.cashSales) + ' · Transf.: ' + fmtMoney(s.transferSales) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">Ganancia bruta</div><div class="kpi-value pos">' + fmtMoney(s.grossProfit) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">Mermas</div><div class="kpi-value err">' + fmtMoney(s.shrinkageCost) + '</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">Ganancia neta</div><div class="kpi-value pos">' + fmtMoney(s.netProfit) + '</div></div>' +
-      '</div>' +
+      '<div class="kpi-card"><div class="kpi-label">Ganancia neta</div><div class="kpi-value pos">' + fmtMoney(s.netProfit) + '</div></div></div>' +
       '<div class="grid-2">' +
-      '<div class="card"><h2 class="card-title">Tendencia últimos 7 días</h2>' + chartSvg +
-      '<div class="row wrap tiny" style="margin-top:6px"><span style="color:var(--primary)">■ Ventas</span><span style="color:var(--positive)">■ Ganancia neta</span><span style="color:var(--error)">■ Mermas</span></div></div>' +
-      '<div class="card"><h2 class="card-title">Desglose de mermas</h2>' +
+      '<div class="card"><h2 class="card-title">' + ICONS.reports + ' Tendencia últimos 7 días</h2>' + chartSvg +
+      '<div class="row wrap tiny" style="margin-top:6px"><span style="color:var(--primary)">● Ventas</span><span style="color:var(--positive)">● Ganancia neta</span><span style="color:var(--error)">● Mermas</span></div></div>' +
+      '<div class="card"><h2 class="card-title">' + ICONS.warn + ' Desglose de mermas</h2>' +
       (shrink.length === 0 ? '<p class="muted">Sin mermas registradas este día.</p>' :
-        shrink.map(r => '<div style="margin-bottom:8px"><div class="row-between"><span>' + esc(r.reason) + ' (' + r.count + ')</span><strong>' + fmtMoney(r.cost) + '</strong></div>' +
+        shrink.map(r => '<div style="margin-bottom:10px"><div class="row-between"><span>' + esc(r.reason) + ' (' + r.count + ')</span><strong class="tabular">' + fmtMoney(r.cost) + '</strong></div>' +
           '<div class="bar-track"><div class="bar-fill" style="width:' + Math.round((r.share || 0) * 100) + '%"></div></div></div>').join("")
       ) + '</div></div>' +
       '<div class="grid-2">' +
-      '<div class="card"><h2 class="card-title">Productos más vendidos</h2>' +
+      '<div class="card"><h2 class="card-title">' + ICONS.trend + ' Productos más vendidos</h2>' +
       (top.length === 0 ? '<p class="muted">Sin ventas este día.</p>' :
-        '<div class="stack" style="gap:8px">' + top.map(t =>
-          '<div class="list-item"><div><strong>' + esc(t.productName) + '</strong><div class="tiny">' + fmtQty(t.quantity) + ' ' + esc(t.unit) + '</div></div><strong>' + fmtMoney(t.revenue) + '</strong></div>'
+        '<div class="stack" style="gap:8px">' + top.map((t, i) =>
+          '<div class="list-item"><div class="row" style="gap:10px"><span class="rank-badge">#' + (i + 1) + '</span>' +
+          '<div><strong>' + esc(t.productName) + '</strong><div class="tiny tabular">' + fmtQty(t.quantity) + ' ' + esc(t.unit) + '</div></div></div>' +
+          '<strong class="tabular">' + fmtMoney(t.revenue) + '</strong></div>'
         ).join("") + '</div>'
       ) + '</div>' +
-      '<div class="card"><h2 class="card-title">Cierres de caja del día</h2>' +
+      '<div class="card"><h2 class="card-title">' + ICONS.closure + ' Cierres de caja del día</h2>' +
       (closures.length === 0 ? '<p class="muted">Sin cierres de caja en esta fecha.</p>' :
         '<div class="stack" style="gap:8px">' + closures.map(c =>
-          '<div class="list-item"><div><strong>' + fmtTime(c.closedAt) + ' · ' + esc(c.closedByName) + '</strong><div class="tiny">Ventas: ' + fmtMoney(c.totalSales) + ' · Dif.: ' + fmtMoney(c.difference) + '</div></div>' +
-          '<button class="btn btn-soft btn-sm" data-closure="' + c.id + '">Ver</button></div>'
+          '<div class="list-item"><div><strong>' + fmtTime(c.closedAt) + ' · ' + esc(c.closedByName) + '</strong><div class="tiny tabular">Ventas: ' + fmtMoney(c.totalSales) + ' · Dif.: ' + fmtMoney(c.difference) + '</div></div>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-closure="' + c.id + '">Ver</button></div>'
         ).join("") + '</div>'
       ) + '</div></div>' +
       '<div class="card stack" style="gap:10px">' +
       '<div class="row-between wrap"><h2 class="card-title" style="margin:0">Movimientos del día (' + movs.length + ')</h2>' +
       '<div class="row wrap">' +
-      '<select class="select" id="rep-filter" style="width:auto;min-height:36px">' +
+      '<select class="select" id="rep-filter" style="width:auto;min-height:40px">' +
       '<option value="ALL"' + (state.reportFilter === "ALL" ? " selected" : "") + '>Todos</option>' +
       '<option value="SALE"' + (state.reportFilter === "SALE" ? " selected" : "") + '>Ventas</option>' +
       '<option value="RESTOCK"' + (state.reportFilter === "RESTOCK" ? " selected" : "") + '>Entradas</option>' +
       '<option value="ADJUSTMENT_OUT"' + (state.reportFilter === "ADJUSTMENT_OUT" ? " selected" : "") + '>Rebajas</option>' +
-      '<option value="SHRINKAGE"' + (state.reportFilter === "SHRINKAGE" ? " selected" : "") + '>Mermas</option>' +
-      '</select>' +
-      '<input class="input" id="rep-search" placeholder="Filtrar..." value="' + esc(state.reportSearch) + '" style="width:180px;min-height:36px"/></div></div>' +
+      '<option value="SHRINKAGE"' + (state.reportFilter === "SHRINKAGE" ? " selected" : "") + '>Mermas</option></select>' +
+      '<input class="input" id="rep-search" placeholder="Filtrar..." value="' + esc(state.reportSearch) + '" style="width:170px;min-height:40px"/></div></div>' +
       (movs.length === 0 ? '<p class="muted">No hay movimientos para mostrar.</p>' :
         '<div class="stack" style="gap:8px">' + movs.map(m =>
           '<div class="list-item"><div><strong>' + esc(m.productName) + '</strong> <span class="badge ' + (m.type === "SALE" ? "sale" : m.type === "SHRINKAGE" ? "shrink" : "primary") + '">' + esc(m.typeBadge) + '</span>' +
-          '<div class="tiny">' + fmtTime(m.timestamp) + ' · ' + fmtQty(m.quantity) + ' ' + esc(m.unit) + ' · ' + esc(m.paymentMethodLabel || "") + (m.reason ? ' · ' + esc(m.reason) : '') + (m.performedBy ? ' · ' + esc(m.performedBy) : '') + '</div></div>' +
-          '<div class="row"><strong>' + fmtMoney(m.totalAmount) + '</strong><button class="btn btn-danger btn-sm" data-undo="' + m.id + '">Revertir</button></div></div>'
+          '<div class="tiny tabular">' + fmtTime(m.timestamp) + ' · ' + fmtQty(m.quantity) + ' ' + esc(m.unit) + ' · ' + esc(m.paymentMethodLabel || "") + (m.reason ? ' · ' + esc(m.reason) : '') + (m.performedBy ? ' · ' + esc(m.performedBy) : '') + '</div></div>' +
+          '<div class="row"><strong class="tabular">' + fmtMoney(m.totalAmount) + '</strong>' +
+          '<button type="button" class="btn btn-danger btn-sm" data-undo="' + m.id + '">' + ICONS.undo + '<span>Revertir</span></button></div></div>'
         ).join("") + '</div>'
       ) + '</div></div>';
   }
@@ -1141,15 +1329,15 @@
       const c = (state.data.selectedDayClosures || []).find(x => x.id === Number(b.getAttribute("data-closure")));
       if (!c) return;
       openModal(
-        '<h3 class="modal-title">Cierre de caja · ' + fmtDateTime(c.closedAt) + '</h3>' +
-        '<div class="stack" style="gap:6px">' +
+        '<h3 class="modal-title">' + ICONS.closure + ' Cierre · ' + fmtDateTime(c.closedAt) + '</h3>' +
+        '<div class="stack" style="gap:7px">' +
         '<div class="list-item"><span>Responsable</span><strong>' + esc(c.closedByName) + '</strong></div>' +
-        '<div class="list-item"><span>Ventas</span><strong>' + fmtMoney(c.totalSales) + '</strong></div>' +
-        '<div class="list-item"><span>Ganancia neta</span><strong style="color:var(--positive)">' + fmtMoney(c.netProfit) + '</strong></div>' +
-        '<div class="list-item"><span>Esperado en caja</span><strong>' + fmtMoney(c.expectedCash) + '</strong></div>' +
-        '<div class="list-item"><span>Contado</span><strong>' + (c.countedCash != null ? fmtMoney(c.countedCash) : "—") + '</strong></div>' +
-        '<div class="list-item"><span>Diferencia</span><strong>' + fmtMoney(c.difference) + '</strong></div>' +
-        '</div><div class="modal-actions"><button class="btn btn-primary" id="cl-ok">Cerrar</button></div>',
+        '<div class="list-item"><span>Ventas</span><strong class="tabular">' + fmtMoney(c.totalSales) + '</strong></div>' +
+        '<div class="list-item"><span>Ganancia neta</span><strong class="tabular" style="color:var(--positive)">' + fmtMoney(c.netProfit) + '</strong></div>' +
+        '<div class="list-item"><span>Esperado en caja</span><strong class="tabular">' + fmtMoney(c.expectedCash) + '</strong></div>' +
+        '<div class="list-item"><span>Contado</span><strong class="tabular">' + (c.countedCash != null ? fmtMoney(c.countedCash) : "—") + '</strong></div>' +
+        '<div class="list-item"><span>Diferencia</span><strong class="tabular">' + fmtMoney(c.difference) + '</strong></div>' +
+        '</div><div class="modal-actions"><button type="button" class="btn btn-primary" id="cl-ok">Cerrar</button></div>',
         (r) => { r.querySelector("#cl-ok").onclick = closeModal; }
       );
     });
@@ -1158,8 +1346,7 @@
   function printDailyReport() {
     const d = state.data;
     const s = d.selectedDaySummary || {};
-    const pr = document.getElementById("print-root");
-    pr.innerHTML = '<div class="print-report"><h2>' + esc(d.settings.businessName) + ' — Reporte diario (' + esc(d.selectedDateKey) + ')</h2>' +
+    document.getElementById("print-root").innerHTML = '<div class="print-report"><h2>' + esc(d.settings.businessName) + ' — Reporte diario (' + esc(d.selectedDateKey) + ')</h2>' +
       '<p>Ventas: <strong>' + fmtMoney(s.salesRevenue) + '</strong> (Efectivo: ' + fmtMoney(s.cashSales) + ' · Transf.: ' + fmtMoney(s.transferSales) + ') | Mermas: <strong>' + fmtMoney(s.shrinkageCost) + '</strong> | Ganancia neta: <strong>' + fmtMoney(s.netProfit) + '</strong></p>' +
       '<table><thead><tr><th>Hora</th><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Total</th><th>Pago</th></tr></thead><tbody>' +
       (d.selectedDayMovements || []).map(m =>
@@ -1170,8 +1357,7 @@
 
   function printInventoryReport() {
     const d = state.data;
-    const pr = document.getElementById("print-root");
-    pr.innerHTML = '<div class="print-report"><h2>' + esc(d.settings.businessName) + ' — Inventario actual (' + esc(d.todayKey) + ')</h2>' +
+    document.getElementById("print-root").innerHTML = '<div class="print-report"><h2>' + esc(d.settings.businessName) + ' — Inventario actual (' + esc(d.todayKey) + ')</h2>' +
       '<table><thead><tr><th>Producto</th><th>Categoría</th><th>Stock</th><th>Costo</th><th>Venta</th></tr></thead><tbody>' +
       (d.products || []).map(p =>
         '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.category) + '</td><td>' + fmtQty(p.stock) + ' ' + esc(p.unit) + '</td><td>' + fmtMoney(p.costPrice) + '</td><td>' + fmtMoney(p.salePrice) + '</td></tr>'
@@ -1179,7 +1365,7 @@
     window.print();
   }
 
-  /* ----- SETTINGS / USERS / BUSINESS ----- */
+  /* ===================== SETTINGS / USERS / BUSINESS ===================== */
   function renderSettings() {
     const d = state.data;
     const s = d.settings;
@@ -1187,66 +1373,69 @@
     if (state.settingsSubTab === 0) {
       body = '<div class="grid-2">' +
         '<div class="card stack">' +
-        '<h2 class="card-title">Licencia de Mercadito</h2>' +
+        '<h2 class="card-title">' + ICONS.shield + ' Licencia de Mercadito</h2>' +
         '<div class="list-item"><div><strong>' + esc(s.licensePlanLabel) + '</strong>' +
-        '<div class="tiny" id="license-countdown-text">' + (s.licenseIsPro ? "Sin fecha de caducidad" : fmtRemaining(s.licenseRemainingMillis)) + '</div></div>' +
+        '<div class="tiny tabular" id="license-countdown-text">' + (s.licenseIsPro ? "Sin fecha de caducidad" : fmtRemaining(s.licenseRemainingMillis)) + '</div></div>' +
         '<span class="badge primary">' + (s.licenseIsPro ? "PRO" : "ACTIVA") + '</span></div>' +
-        '<button class="btn btn-soft btn-block" id="set-renew-btn">Renovar licencia</button>' +
-        '</div>' +
+        '<button type="button" class="btn btn-soft btn-block" id="set-renew-btn">' + ICONS.shield + '<span>Renovar licencia</span></button></div>' +
         '<div class="card stack">' +
-        '<h2 class="card-title">Apariencia y moneda</h2>' +
-        '<div class="row">' +
-        ["SYSTEM", "LIGHT", "DARK"].map(m =>
-          '<button class="chip' + (s.themeMode === m ? " active" : "") + '" style="flex:1" data-theme-set="' + m + '">' +
-          (m === "SYSTEM" ? "Sistema" : m === "LIGHT" ? "Claro" : "Oscuro") + '</button>'
+        '<h2 class="card-title">' + ICONS.sun + ' Apariencia y moneda</h2>' +
+        '<div class="seg-row" style="margin-bottom:0">' +
+        [
+          { id: "SYSTEM", label: "Sistema", icon: ICONS.auto },
+          { id: "LIGHT", label: "Claro", icon: ICONS.sun },
+          { id: "DARK", label: "Oscuro", icon: ICONS.moon }
+        ].map(t =>
+          '<button type="button" class="seg-btn' + (s.themeMode === t.id ? " active" : "") + '" data-theme-set="' + t.id + '">' + t.icon + '<span>' + t.label + '</span></button>'
         ).join("") + '</div>' +
         '<div class="row">' +
         ["CUP", "USD"].map(c =>
-          '<button class="chip' + (s.currencySymbol === c ? " active" : "") + '" style="flex:1" data-cur-set="' + c + '">' +
+          '<button type="button" class="chip' + (s.currencySymbol === c ? " active" : "") + '" style="flex:1;min-height:44px" data-cur-set="' + c + '">' +
           (c === "CUP" ? "CUP · Peso cubano" : "USD · Dólar") + '</button>'
         ).join("") + '</div></div>' +
         '<div class="card stack">' +
-        '<h2 class="card-title">Copia de seguridad local</h2>' +
+        '<h2 class="card-title">' + ICONS.backup + ' Copia de seguridad local</h2>' +
         '<p class="muted">Descarga un respaldo JSON completo con productos, fotos, movimientos y usuarios.</p>' +
-        '<button class="btn btn-primary" id="set-backup-btn">Descargar respaldo JSON</button>' +
-        '</div>' +
+        '<button type="button" class="btn btn-primary" id="set-backup-btn">' + ICONS.backup + '<span>Descargar respaldo JSON</span></button></div>' +
         '<div class="card stack">' +
-        '<h2 class="card-title">Sincronización web en tiempo real</h2>' +
-        '<p class="muted">Todo cambio realizado aquí se guarda directamente en el teléfono y se refleja al instante en los demás dispositivos conectados por WiFi local.</p>' +
-        '<span data-live-pill class="live-pill' + (state.online ? "" : " offline") + '"><span class="live-dot' + (state.online ? "" : " offline") + '"></span>' + (state.online ? "En línea · tiempo real" : "Reconectando...") + '</span>' +
+        '<h2 class="card-title">' + ICONS.wifi + ' Sincronización en tiempo real</h2>' +
+        '<p class="muted">Los cambios se guardan directo en el teléfono y se sincronizan al instante con los demás dispositivos WiFi local.</p>' +
+        '<div><span data-live-pill class="live-pill' + (state.online ? "" : " offline") + '"><span class="live-dot' + (state.online ? "" : " offline") + '"></span>' + (state.online ? "En línea · tiempo real" : "Reconectando...") + '</span></div>' +
         '</div></div>';
     } else if (state.settingsSubTab === 1) {
       body = '<div class="card stack">' +
-        '<div class="row-between"><h2 class="card-title" style="margin:0">Usuarios y perfiles</h2>' +
-        '<div class="row"><button class="btn btn-outline btn-sm" id="usr-logout">Salir</button>' +
-        '<button class="btn btn-primary btn-sm" id="usr-add">+ Dependiente</button></div></div>' +
+        '<div class="row-between wrap"><h2 class="card-title" style="margin:0">' + ICONS.users + ' Usuarios y perfiles</h2>' +
+        '<div class="row"><button type="button" class="btn btn-outline btn-sm" id="usr-logout">' + ICONS.logout + '<span>Salir</span></button>' +
+        '<button type="button" class="btn btn-primary btn-sm" id="usr-add">' + ICONS.plus + '<span>Dependiente</span></button></div></div>' +
         '<div class="stack" style="gap:8px">' +
         (d.users || []).map(u =>
-          '<div class="list-item"><div><strong>' + esc(u.displayName) + '</strong> <span class="badge ' + (u.role === "ADMIN" ? "primary" : "sale") + '">' + (u.role === "ADMIN" ? "Admin" : "Dependiente") + '</span>' +
+          '<div class="list-item"><div class="row" style="gap:10px">' +
+          '<span class="icon-box' + (u.role === "ADMIN" ? "" : " pos") + '">' + (u.role === "ADMIN" ? ICONS.admin : ICONS.posOut) + '</span>' +
+          '<div><strong>' + esc(u.displayName) + '</strong> <span class="badge ' + (u.role === "ADMIN" ? "primary" : "sale") + '">' + (u.role === "ADMIN" ? "Admin" : "Dependiente") + '</span>' +
           (u.isActive ? '' : ' <span class="badge shrink">Desactivado</span>') +
-          '<div class="tiny">@' + esc(u.username) + '</div></div>' +
-          '<div class="row"><button class="btn btn-outline btn-sm" data-usr-edit="' + u.id + '">Editar</button>' +
-          (u.id !== d.currentUser.id ? '<button class="btn btn-danger btn-sm" data-usr-del="' + u.id + '">Eliminar</button>' : '') +
+          '<div class="tiny">@' + esc(u.username) + '</div></div></div>' +
+          '<div class="row"><button type="button" class="btn btn-outline btn-sm" data-usr-edit="' + u.id + '">Editar</button>' +
+          (u.id !== d.currentUser.id ? '<button type="button" class="btn btn-danger btn-sm" data-usr-del="' + u.id + '">Eliminar</button>' : '') +
           '</div></div>'
         ).join("") + '</div></div>';
     } else {
       body = '<div class="grid-2">' +
-        '<div class="card stack"><h2 class="card-title">Datos del negocio</h2>' +
+        '<div class="card stack"><h2 class="card-title">' + ICONS.store + ' Datos del negocio</h2>' +
         '<div class="field"><label>Nombre</label><input class="input" id="biz-name" value="' + esc(s.businessName) + '"/></div>' +
         '<div class="field"><label>Tipo de negocio</label><select class="select" id="biz-type">' + (d.businessTypes || []).map(t => '<option' + (s.businessType === t ? " selected" : "") + '>' + esc(t) + '</option>').join("") + '</select></div>' +
         '<div class="field"><label>Propietario</label><input class="input" id="biz-owner" value="' + esc(s.ownerName) + '"/></div>' +
         '<div class="field"><label>Teléfono</label><input class="input" id="biz-phone" value="' + esc(s.phone) + '"/></div>' +
         '<div class="field"><label>Dirección</label><input class="input" id="biz-addr" value="' + esc(s.address) + '"/></div>' +
-        '<button class="btn btn-primary" id="biz-save">Guardar cambios</button></div>' +
+        '<button type="button" class="btn btn-primary" id="biz-save">' + ICONS.check + '<span>Guardar cambios</span></button></div>' +
         '<div class="stack">' +
         '<div class="card stack"><h2 class="card-title">Categorías</h2>' +
-        '<div class="row"><input class="input" id="cat-new" placeholder="Nueva categoría"/><button class="btn btn-primary btn-sm" id="cat-add">Agregar</button></div>' +
+        '<div class="row"><input class="input" id="cat-new" placeholder="Nueva categoría"/><button type="button" class="btn btn-primary btn-sm" id="cat-add">Agregar</button></div>' +
         '<div class="row wrap">' + (d.categories || []).map(c =>
           '<span class="badge primary" style="gap:6px;padding:6px 10px">' + esc(c.name) +
           ' <button type="button" data-cat-del="' + c.id + '" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:900">✕</button></span>'
         ).join("") + '</div></div>' +
         '<div class="card stack"><h2 class="card-title">Unidades de medida</h2>' +
-        '<div class="row"><input class="input" id="unit-new" placeholder="Ej. saco, galón"/><button class="btn btn-primary btn-sm" id="unit-add">Agregar</button></div>' +
+        '<div class="row"><input class="input" id="unit-new" placeholder="Ej. saco, galón"/><button type="button" class="btn btn-primary btn-sm" id="unit-add">Agregar</button></div>' +
         '<div class="row wrap">' + (d.units || []).map(u =>
           '<span class="badge" style="gap:6px;padding:6px 10px">' + esc(u.name) +
           ' <button type="button" data-unit-del="' + u.id + '" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:900">✕</button></span>'
@@ -1254,12 +1443,12 @@
     }
 
     return '<div class="page-wrap stack">' +
-      '<div class="page-header"><div><h1 class="page-title">Ajustes</h1><p class="page-sub">Configuración completa sincronizada con el teléfono</p></div></div>' +
+      '<div class="page-header"><div><h1 class="page-title">Ajustes</h1><p class="page-sub">Configuración sincronizada con Mercadito v10.0</p></div></div>' +
       '<div class="seg-row">' +
-      '<button class="seg-btn' + (state.settingsSubTab === 0 ? " active" : "") + '" data-sub="0">Ajustes</button>' +
-      '<button class="seg-btn' + (state.settingsSubTab === 1 ? " active" : "") + '" data-sub="1">Usuarios</button>' +
-      '<button class="seg-btn' + (state.settingsSubTab === 2 ? " active" : "") + '" data-sub="2">Negocio</button>' +
-      '</div>' + body + '</div>';
+      ["Ajustes", "Usuarios", "Negocio"].map((lbl, idx) =>
+        '<button type="button" class="seg-btn' + (state.settingsSubTab === idx ? " active" : "") + '" data-sub="' + idx + '">' +
+        (state.settingsSubTab === idx ? ICONS.check : "") + '<span>' + lbl + '</span></button>'
+      ).join("") + '</div>' + body + '</div>';
   }
 
   function bindSettings() {
@@ -1287,12 +1476,12 @@
       document.getElementById("set-renew-btn").onclick = () => {
         const plans = state.data.licensePlans || [];
         openModal(
-          '<h3 class="modal-title">Renovar licencia</h3>' +
+          '<h3 class="modal-title">' + ICONS.shield + ' Renovar licencia</h3>' +
           '<p class="muted">Solo el dueño de la aplicación puede renovar la licencia con la contraseña maestra.</p>' +
           '<div class="field"><label>Contraseña maestra de activación</label><input class="input" id="rn-pass" type="password"/></div>' +
           '<div class="field"><label>Nuevo plan</label><select class="select" id="rn-plan">' +
           plans.map(p => '<option value="' + esc(p.code) + '">' + esc(p.label) + '</option>').join("") + '</select></div>' +
-          '<div class="modal-actions"><button class="btn btn-outline" id="rn-cancel">Cancelar</button><button class="btn btn-primary" id="rn-ok">Renovar</button></div>',
+          '<div class="modal-actions"><button type="button" class="btn btn-outline" id="rn-cancel">Cancelar</button><button type="button" class="btn btn-primary" id="rn-ok">Renovar</button></div>',
           (r) => {
             r.querySelector("#rn-cancel").onclick = closeModal;
             r.querySelector("#rn-ok").onclick = async () => {
@@ -1311,11 +1500,11 @@
       document.getElementById("usr-logout").onclick = confirmLogout;
       document.getElementById("usr-add").onclick = () => {
         openModal(
-          '<h3 class="modal-title">Nuevo dependiente</h3>' +
+          '<h3 class="modal-title">' + ICONS.users + ' Nuevo dependiente</h3>' +
           '<div class="field"><label>Usuario (sin espacios)</label><input class="input" id="nu-user"/></div>' +
           '<div class="field"><label>Nombre visible</label><input class="input" id="nu-name"/></div>' +
           '<div class="field"><label>Contraseña</label><input class="input" id="nu-pass" type="password"/></div>' +
-          '<div class="modal-actions"><button class="btn btn-outline" id="nu-cancel">Cancelar</button><button class="btn btn-primary" id="nu-ok">Crear</button></div>',
+          '<div class="modal-actions"><button type="button" class="btn btn-outline" id="nu-cancel">Cancelar</button><button type="button" class="btn btn-primary" id="nu-ok">Crear</button></div>',
           (r) => {
             r.querySelector("#nu-cancel").onclick = closeModal;
             r.querySelector("#nu-ok").onclick = async () => {
@@ -1331,11 +1520,11 @@
         const u = (state.data.users || []).find(x => x.id === Number(b.getAttribute("data-usr-edit")));
         if (!u) return;
         openModal(
-          '<h3 class="modal-title">Editar ' + esc(u.displayName) + '</h3>' +
+          '<h3 class="modal-title">' + ICONS.edit + ' Editar ' + esc(u.displayName) + '</h3>' +
           '<div class="field"><label>Nombre visible</label><input class="input" id="eu-name" value="' + esc(u.displayName) + '"/></div>' +
           '<div class="field"><label>Nueva contraseña (opcional)</label><input class="input" id="eu-pass" type="password"/></div>' +
           '<label class="row" style="gap:8px;margin-bottom:8px"><input type="checkbox" id="eu-active"' + (u.isActive ? " checked" : "") + '/> Perfil activo</label>' +
-          '<div class="modal-actions"><button class="btn btn-outline" id="eu-cancel">Cancelar</button><button class="btn btn-primary" id="eu-ok">Guardar</button></div>',
+          '<div class="modal-actions"><button type="button" class="btn btn-outline" id="eu-cancel">Cancelar</button><button type="button" class="btn btn-primary" id="eu-ok">Guardar</button></div>',
           (r) => {
             r.querySelector("#eu-cancel").onclick = closeModal;
             r.querySelector("#eu-ok").onclick = async () => {
