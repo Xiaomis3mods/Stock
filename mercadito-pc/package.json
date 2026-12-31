@@ -1,0 +1,54 @@
+{
+  "name": "mercadito-pc",
+  "version": "10.0.0",
+  "description": "Mercadito POS e Inventario para Windows (PC)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "dependencies": {
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.aistudio.mercadito.pc",
+    "productName": "Mercadito",
+    "files": [
+      "main.js",
+      "preload.js",
+      "server.js",
+      "db.js",
+      "master-config.json",
+      "package.json",
+      "web/**/*"
+    ],
+    "win": {
+      "icon": "web/icon-512.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Mercadito"
+    }
+  }
+}

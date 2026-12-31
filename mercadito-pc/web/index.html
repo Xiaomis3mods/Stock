@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <title>Mercadito</title>
+  <meta name="description" content="Mercadito · Punto de venta e inventario local en tiempo real" />
+  <meta name="theme-color" content="#0F2C59" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#091322" media="(prefers-color-scheme: dark)" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Mercadito" />
+  <meta name="application-name" content="Mercadito" />
+  <meta name="msapplication-TileColor" content="#0C2A4E" />
+  <meta name="msapplication-TileImage" content="/icon-192.png" />
+  <meta name="format-detection" content="telephone=no" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:linear-gradient(165deg,#0A1E3D 0%,#1E4E8C 58%,#0F2C59 100%);font-family:system-ui,-apple-system,sans-serif">
+      <div style="background:#FFFFFF;color:#0E1B2E;border-radius:22px;padding:28px 26px;max-width:340px;width:100%;text-align:center;box-shadow:0 18px 42px rgba(10,30,61,0.28)">
+        <img src="/icon-192.png" alt="Mercadito" style="width:60px;height:60px;border-radius:16px;margin:0 auto 12px;display:block"/>
+        <div style="font-size:20px;font-weight:800;letter-spacing:-0.02em">Mercadito</div>
+        <div style="font-size:13px;color:#52647D;margin-top:6px">Cargando interfaz local…</div>
+      </div>
+    </div>
+  </div>
+  <noscript>
+    <div style="padding:20px;text-align:center;font-family:system-ui,sans-serif">Activa JavaScript en tu navegador para usar Mercadito.</div>
+  </noscript>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <div id="print-root" class="print-only"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

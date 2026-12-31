@@ -1,0 +1,8 @@
+node_modules/
+dist/
+master-config.json
+*.db
+*.db-journal
+*.tmp
+.DS_Store
+Thumbs.db
