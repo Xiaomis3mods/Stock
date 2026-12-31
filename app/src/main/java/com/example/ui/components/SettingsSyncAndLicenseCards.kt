@@ -132,7 +132,7 @@ fun LicenseStatusCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = settings.licensePlan.label,
+                            text = settings.licenseDisplayLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = ext.mutedText
                         )

@@ -184,8 +184,10 @@ fun LicensePlanSelector(
 @Composable
 fun RenewLicenseDialog(
     currentPlan: LicensePlan,
+    currentExpiresAt: Long? = null,
     onVerifyMasterPassword: (String) -> Boolean,
     onRenewWithMasterPassword: (masterPassword: String, plan: LicensePlan) -> Boolean,
+    onRenewCustomDaysWithMasterPassword: (masterPassword: String, days: Int) -> Boolean = { _, _ -> false },
     onDismiss: () -> Unit
 ) {
     val ext = MercaditoTokens.colors
@@ -196,8 +198,22 @@ fun RenewLicenseDialog(
     var selectedPlan by remember(currentPlan) {
         mutableStateOf(if (currentPlan.isPro) LicensePlan.PRO else LicensePlan.MONTH_1)
     }
+    var useManualDays by remember { mutableStateOf(false) }
+    var manualDaysInput by remember { mutableStateOf("") }
+    var manualDaysError by remember { mutableStateOf<String?>(null) }
 
     val isUnlocked = verifiedMasterPassword != null
+    val parsedManualDays = manualDaysInput.trim().toIntOrNull()
+    val validManualDays = parsedManualDays?.takeIf { it in 1..36_500 }
+
+    val nowMillis = remember { System.currentTimeMillis() }
+    val extendsActive = !currentPlan.isPro && currentExpiresAt != null && currentExpiresAt > nowMillis
+    val previewExpiryMillis = remember(validManualDays, extendsActive, currentExpiresAt, nowMillis) {
+        validManualDays?.let { days ->
+            val base = if (extendsActive && currentExpiresAt != null) currentExpiresAt else nowMillis
+            base + days.toLong() * 86_400_000L
+        }
+    }
 
     fun attemptVerify() {
         if (onVerifyMasterPassword(masterPassword)) {
@@ -290,16 +306,118 @@ fun RenewLicenseDialog(
                     }
                 } else {
                     Text(
-                        text = "Elige el nuevo temporizador o la licencia Pro. La nueva vigencia comenzará desde este momento sin borrar ningún dato.",
+                        text = "Elige un plan predefinido, la licencia Pro o añade días manualmente sin borrar ningún dato.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.mutedText
                     )
-                    LicensePlanSelector(
-                        selectedPlan = selectedPlan,
-                        onSelectPlan = { selectedPlan = it },
-                        title = "Nuevo período de licencia",
-                        subtitle = "Puedes elegir un tiempo predefinido o activar Licencia Pro."
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !useManualDays,
+                            onClick = {
+                                useManualDays = false
+                                manualDaysError = null
+                            },
+                            label = { Text("Predefinido") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.testTag("settings_renew_mode_preset")
+                        )
+                        FilterChip(
+                            selected = useManualDays,
+                            onClick = {
+                                useManualDays = true
+                                manualDaysError = null
+                            },
+                            label = { Text("Añadir días manualmente") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.testTag("settings_renew_mode_manual")
+                        )
+                    }
+
+                    if (!useManualDays) {
+                        LicensePlanSelector(
+                            selectedPlan = selectedPlan,
+                            onSelectPlan = { selectedPlan = it },
+                            title = "Nuevo período de licencia",
+                            subtitle = "Puedes elegir un tiempo predefinido o activar Licencia Pro."
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = manualDaysInput,
+                            onValueChange = { raw ->
+                                manualDaysInput = raw.filter { it.isDigit() }.take(5)
+                                manualDaysError = null
+                            },
+                            label = { Text("Cantidad de días (1 - 36500)") },
+                            placeholder = { Text("Ej: 45") },
+                            singleLine = true,
+                            isError = manualDaysError != null,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_renew_manual_days_input")
+                        )
+
+                        if (manualDaysError != null) {
+                            Text(
+                                text = manualDaysError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        if (previewExpiryMillis != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (extendsActive) {
+                                            "Se sumarán $validManualDays día(s) a la vigencia actual."
+                                        } else {
+                                            "La licencia quedará activa por $validManualDays día(s) desde ahora."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Nuevo vencimiento: ${com.example.data.LicenseFormatter.formatDateTime(previewExpiryMillis)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.mutedText
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = if (extendsActive) {
+                                    "Los días que añadas se sumarán a tu fecha de vencimiento actual."
+                                } else {
+                                    "Los días comenzarán a contar desde este momento."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.mutedText
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -315,18 +433,32 @@ fun RenewLicenseDialog(
                 Button(
                     onClick = {
                         val key = verifiedMasterPassword.orEmpty()
-                        if (onRenewWithMasterPassword(key, selectedPlan)) {
-                            onDismiss()
+                        if (useManualDays) {
+                            val days = validManualDays
+                            if (days == null) {
+                                manualDaysError = "Introduce un número de días entre 1 y 36500."
+                                return@Button
+                            }
+                            if (onRenewCustomDaysWithMasterPassword(key, days)) {
+                                onDismiss()
+                            } else {
+                                verifiedMasterPassword = null
+                                errorText = "Contraseña maestra incorrecta."
+                            }
                         } else {
-                            verifiedMasterPassword = null
-                            errorText = "Contraseña maestra incorrecta."
+                            if (onRenewWithMasterPassword(key, selectedPlan)) {
+                                onDismiss()
+                            } else {
+                                verifiedMasterPassword = null
+                                errorText = "Contraseña maestra incorrecta."
+                            }
                         }
                     },
                     modifier = Modifier.testTag("settings_confirm_renew_license_button")
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Renovar")
+                    Text(if (useManualDays) "Añadir días" else "Renovar")
                 }
             }
         },

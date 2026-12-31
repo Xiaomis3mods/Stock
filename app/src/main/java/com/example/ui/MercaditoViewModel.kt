@@ -21,6 +21,9 @@ import com.example.data.MovementEntity
 import com.example.data.MovementType
 import com.example.data.OperationResult
 import com.example.data.PaymentMethod
+import com.example.data.PosAccount
+import com.example.data.PosAccountKind
+import com.example.data.PosAccountsManager
 import com.example.data.ProductEntity
 import com.example.data.SettingsRepository
 import com.example.data.ThemeMode
@@ -237,10 +240,18 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     val directSyncState: StateFlow<DirectLinkUiState> = directSyncManager.state
 
     private var webServerManagerRef: LocalWebServerManager? = null
+    private val posAccountsManager = PosAccountsManager(application) {
+        webServerManagerRef?.bumpDataVersion()
+    }
+    val posAccounts: StateFlow<List<PosAccount>> = posAccountsManager.accounts
+    private val _activePosAccountId = MutableStateFlow<String?>(null)
+    val activePosAccountId: StateFlow<String?> = _activePosAccountId.asStateFlow()
+
     private val webApiHandler: LocalWebApiHandler = LocalWebApiHandler(
         context = application,
         repository = repository,
         settingsRepository = settingsRepository,
+        posAccountsManager = posAccountsManager,
         onDataMutated = { notifyWifiPeers ->
             webServerManagerRef?.bumpDataVersion()
             if (notifyWifiPeers) syncManager.notifyLocalDataChanged()
@@ -404,6 +415,19 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             settingsRepository.settings.drop(1).collect {
                 webServerManager.bumpDataVersion()
+            }
+        }
+        // Keep active POS account state synced in real time with Web API changes/deletions
+        viewModelScope.launch {
+            posAccountsManager.accounts.collect { list ->
+                val activeId = _activePosAccountId.value ?: return@collect
+                val matched = list.firstOrNull { it.id == activeId }
+                if (matched == null) {
+                    _activePosAccountId.value = null
+                    applyEmptyLocalCartFields()
+                } else {
+                    applyAccountToLocalCartFields(matched)
+                }
             }
         }
     }
@@ -595,6 +619,117 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         settingsRepository.renewLicense(plan)
         emitSnackbar("Licencia renovada: ${plan.label}. Tus datos se conservaron intactos.")
         return true
+    }
+
+    fun renewLicenseAddDaysWithMasterKey(masterPassword: String, days: Int): Boolean {
+        if (!settingsRepository.verifyAdminPassword(masterPassword)) {
+            emitSnackbar("Contraseña maestra incorrecta. Solo el dueño de la app puede renovar la licencia.", isError = true)
+            return false
+        }
+        if (!settingsRepository.renewLicenseAddDays(days)) {
+            emitSnackbar("Introduce una cantidad válida de días (1 a 36500).", isError = true)
+            return false
+        }
+        emitSnackbar("Licencia actualizada (+$days día(s)). Tus datos se conservaron intactos.")
+        return true
+    }
+
+    fun updateDeveloperModesWithMasterKey(
+        masterPassword: String,
+        storeEnabled: Boolean,
+        restaurantEnabled: Boolean
+    ): Boolean {
+        if (!settingsRepository.verifyAdminPassword(masterPassword)) {
+            emitSnackbar("Contraseña maestra incorrecta. Solo el dueño de la app puede modificar estos ajustes.", isError = true)
+            return false
+        }
+        settingsRepository.setDeveloperModes(storeEnabled, restaurantEnabled)
+        // If active account belongs to a disabled mode, fall back cleanly to direct Ticket
+        val activeId = _activePosAccountId.value
+        if (activeId != null) {
+            val active = posAccountsManager.getAccount(activeId)
+            val stillAllowed = active != null && (
+                (active.kind == PosAccountKind.CLIENT && storeEnabled) ||
+                    (active.kind == PosAccountKind.TABLE && restaurantEnabled)
+                )
+            if (!stillAllowed) {
+                _activePosAccountId.value = null
+                applyEmptyLocalCartFields()
+            }
+        }
+        val modeDesc = when {
+            storeEnabled && restaurantEnabled -> "Modo Tienda + Modo Restaurante"
+            storeEnabled -> "Modo Tienda"
+            restaurantEnabled -> "Modo Restaurante"
+            else -> "Modo Estándar"
+        }
+        emitSnackbar("Configuración de Desarrollador guardada: $modeDesc.")
+        return true
+    }
+
+    fun selectPosAccount(accountId: String?) {
+        if (accountId == null) {
+            _activePosAccountId.value = null
+            applyEmptyLocalCartFields()
+            return
+        }
+        val acc = posAccountsManager.getAccount(accountId) ?: return
+        _activePosAccountId.value = acc.id
+        applyAccountToLocalCartFields(acc)
+    }
+
+    fun createPosAccount(kind: PosAccountKind, customName: String = "") {
+        val created = posAccountsManager.createAccount(kind, customName)
+        _activePosAccountId.value = created.id
+        applyAccountToLocalCartFields(created)
+        emitSnackbar("${created.name} abierto.")
+    }
+
+    fun deletePosAccount(accountId: String) {
+        val target = posAccountsManager.getAccount(accountId) ?: return
+        val removed = posAccountsManager.deleteAccount(accountId)
+        if (removed) {
+            if (_activePosAccountId.value == accountId) {
+                _activePosAccountId.value = null
+                applyEmptyLocalCartFields()
+            }
+            emitSnackbar("${target.name} eliminado.")
+        }
+    }
+
+    private fun applyEmptyLocalCartFields() {
+        _cartQuantities.value = emptyMap()
+        _cartDiscount.value = 0.0
+        _cartNote.value = ""
+        _posPendingMultiplier.value = 1.0
+        _paymentMethod.value = PaymentMethod.CASH
+        _splitCashInput.value = ""
+        _splitTransferInput.value = ""
+        _cashTenderedInput.value = ""
+    }
+
+    private fun applyAccountToLocalCartFields(account: PosAccount) {
+        _cartQuantities.value = account.items
+        _cartDiscount.value = account.discount
+        _cartNote.value = account.note
+        _posPendingMultiplier.value = 1.0
+        _paymentMethod.value = account.paymentMethod
+        _splitCashInput.value = account.splitCashInput
+        _splitTransferInput.value = account.splitTransferInput
+        _cashTenderedInput.value = ""
+    }
+
+    private fun syncCurrentCartToActiveAccount() {
+        val activeId = _activePosAccountId.value ?: return
+        posAccountsManager.updateAccount(
+            id = activeId,
+            items = _cartQuantities.value,
+            discount = _cartDiscount.value,
+            note = _cartNote.value,
+            paymentMethod = _paymentMethod.value,
+            splitTransferInput = _splitTransferInput.value,
+            splitCashInput = _splitCashInput.value
+        )
     }
 
     fun heartbeatLicense(nowMillis: Long) {
@@ -1428,10 +1563,12 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
     fun setCartDiscount(amount: Double) {
         if (!requireAdmin()) return
         _cartDiscount.value = amount.coerceAtLeast(0.0)
+        syncCurrentCartToActiveAccount()
     }
 
     fun setCartNote(note: String) {
         _cartNote.value = note
+        syncCurrentCartToActiveAccount()
     }
 
     fun addProductToCart(product: ProductEntity) {
@@ -1455,6 +1592,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
         }
         currentMap[product.id] = nextQty
         _cartQuantities.value = currentMap
+        syncCurrentCartToActiveAccount()
     }
 
     fun adjustCartQty(product: ProductEntity, delta: Double) {
@@ -1473,23 +1611,19 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             else -> currentMap[product.id] = nextQty
         }
         _cartQuantities.value = currentMap
+        syncCurrentCartToActiveAccount()
     }
 
     fun removeFromCart(productId: Long) {
         val currentMap = _cartQuantities.value.toMutableMap()
         currentMap.remove(productId)
         _cartQuantities.value = currentMap
+        syncCurrentCartToActiveAccount()
     }
 
     fun clearCart() {
-        _cartQuantities.value = emptyMap()
-        _cartDiscount.value = 0.0
-        _cartNote.value = ""
-        _posPendingMultiplier.value = 1.0
-        _paymentMethod.value = PaymentMethod.CASH
-        _splitCashInput.value = ""
-        _splitTransferInput.value = ""
-        _cashTenderedInput.value = ""
+        applyEmptyLocalCartFields()
+        syncCurrentCartToActiveAccount()
     }
 
     fun currentCartTotal(): Double {
@@ -1521,6 +1655,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                 _splitCashInput.value = formatPlainAmount(existingCash)
             }
         }
+        syncCurrentCartToActiveAccount()
     }
 
     fun onTransferAmountChanged(raw: String) {
@@ -1536,6 +1671,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             cashRemainder <= 0.004 -> PaymentMethod.TRANSFER
             else -> PaymentMethod.MIXED
         }
+        syncCurrentCartToActiveAccount()
     }
 
     fun onCashSplitAmountChanged(raw: String) {
@@ -1550,6 +1686,7 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             cash <= 0.004 -> PaymentMethod.TRANSFER
             else -> PaymentMethod.MIXED
         }
+        syncCurrentCartToActiveAccount()
     }
 
     fun onCashTenderedChanged(raw: String) {
@@ -1712,7 +1849,15 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
             else -> PaymentMethod.MIXED
         }
 
-        val note = _cartNote.value
+        val activeAccountId = _activePosAccountId.value
+        val activeAccount = activeAccountId?.let { posAccountsManager.getAccount(it) }
+        val rawNote = _cartNote.value.trim()
+        val note = if (activeAccount != null) {
+            val prefix = "[${activeAccount.name}]"
+            if (rawNote.startsWith(prefix)) rawNote else listOf(prefix, rawNote).filter { it.isNotBlank() }.joinToString(" ")
+        } else {
+            rawNote
+        }
         val sym = snapshot.settings.currencySymbol
         val actor = snapshot.currentUser?.displayName.orEmpty()
         val saleTs = System.currentTimeMillis()
@@ -1761,7 +1906,13 @@ class MercaditoViewModel(application: Application) : AndroidViewModel(applicatio
                         note = note.trim()
                     )
                     _lastSaleTicket.value = ticketData
-                    clearCart()
+                    if (activeAccountId != null) {
+                        _activePosAccountId.value = null
+                        applyEmptyLocalCartFields()
+                        posAccountsManager.deleteAccount(activeAccountId)
+                    } else {
+                        clearCart()
+                    }
                     emitSnackbar("${result.message} $sym")
 
                     // Auto-print sale ticket ONLY when a Bluetooth or Wi-Fi printer is connected/configured.

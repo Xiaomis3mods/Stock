@@ -19,6 +19,7 @@
     loginError: "",
     loginLoading: true,
     // POS UI state
+    activePosAccountId: null,
     cart: {},
     cartDiscount: 0,
     cartNote: "",
@@ -85,7 +86,11 @@
     users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
     cart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.4 11.2a2 2 0 0 0 2 1.6h8.7a2 2 0 0 0 2-1.5L22 7H6"/></svg>',
     sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M3 7h12M3 12h8M3 17h4M18 5v14M15 16l3 3 3-3"/></svg>',
-    wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M5 12.6a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/></svg>'
+    wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M5 12.6a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    person: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>',
+    restaurant: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v7c0 1.7 1.3 3 3 3s3-1.3 3-3V2M6 2v20M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3v7"/></svg>',
+    receipt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l3-2 3 2 2-2 2 2 3-2 3 2V2l-3 2-3-2-2 2-2-2-3 2-3-2z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>'
   };
 
   /* Category icon colors matching FormatUtils.categoryVisual() */
@@ -347,6 +352,7 @@
     state.user = null;
     state.data = null;
     state.version = -1;
+    state.activePosAccountId = null;
     state.cart = {};
     state.cartDiscount = 0;
     state.cartNote = "";
@@ -394,6 +400,21 @@
         if (!state.selectedDate) state.selectedDate = res.selectedDateKey || res.todayKey;
         applyTheme(res.settings.themeMode);
         document.title = res.settings.businessName + " · Mercadito";
+        // Sync active POS account with server updates
+        const accounts = res.posAccounts || [];
+        if (state.activePosAccountId) {
+          const matched = accounts.find(a => a.id === state.activePosAccountId);
+          const allowed = matched && (
+            (matched.kind === "CLIENT" && res.settings.storeModeEnabled) ||
+            (matched.kind === "TABLE" && res.settings.restaurantModeEnabled)
+          );
+          if (!allowed) {
+            state.activePosAccountId = null;
+            clearLocalCartFields();
+          } else {
+            applyAccountToCartFields(matched);
+          }
+        }
         const byId = {};
         (res.products || []).forEach(p => { byId[p.id] = p; });
         Object.keys(state.cart).forEach(pid => {
@@ -638,7 +659,185 @@
     };
   }
 
-  /* ===================== POS (CAJA) ===================== */
+  /* ===================== POS (CAJA) & MULTI-CUENTA ===================== */
+  function isMultiAccountEnabled() {
+    const s = state.data && state.data.settings;
+    return !!(s && (s.storeModeEnabled || s.restaurantModeEnabled));
+  }
+
+  function getVisiblePosAccounts() {
+    const s = state.data && state.data.settings;
+    if (!s) return [];
+    return (state.data.posAccounts || []).filter(a =>
+      (a.kind === "CLIENT" && s.storeModeEnabled) ||
+      (a.kind === "TABLE" && s.restaurantModeEnabled)
+    );
+  }
+
+  function getActivePosAccount() {
+    if (!state.activePosAccountId || !isMultiAccountEnabled()) return null;
+    return getVisiblePosAccounts().find(a => a.id === state.activePosAccountId) || null;
+  }
+
+  function clearLocalCartFields() {
+    state.cart = {};
+    state.cartDiscount = 0;
+    state.cartNote = "";
+    state.paymentMethod = "CASH";
+    state.splitTransfer = "";
+    state.payExpanded = false;
+  }
+
+  function applyAccountToCartFields(acc) {
+    const nextCart = {};
+    (acc.items || []).forEach(it => {
+      if (it.productId > 0 && it.quantity > 0) nextCart[it.productId] = it.quantity;
+    });
+    state.cart = nextCart;
+    state.cartDiscount = Number(acc.discount || 0);
+    state.cartNote = String(acc.note || "");
+    state.paymentMethod = acc.paymentMethod || "CASH";
+    state.splitTransfer = String(acc.splitTransferInput || "");
+  }
+
+  function syncActiveAccountToServer() {
+    const id = state.activePosAccountId;
+    if (!id) return;
+    const items = Object.keys(state.cart).map(pid => ({ productId: Number(pid), quantity: state.cart[pid] }));
+    const payload = {
+      items,
+      note: state.cartNote,
+      paymentMethod: state.paymentMethod,
+      splitTransferInput: state.splitTransfer
+    };
+    if (isAdmin()) payload.discount = Number(state.cartDiscount || 0);
+    api("/api/pos-accounts/" + encodeURIComponent(id), { method: "PUT", json: payload }).catch(() => {});
+  }
+
+  async function selectPosAccount(id) {
+    if (!id) {
+      state.activePosAccountId = null;
+      clearLocalCartFields();
+      if (state.mobileCartOpen) openMobileCartSheet(); else render();
+      return;
+    }
+    const acc = getVisiblePosAccounts().find(a => a.id === id);
+    if (!acc) return;
+    state.activePosAccountId = acc.id;
+    applyAccountToCartFields(acc);
+    if (state.mobileCartOpen) openMobileCartSheet(); else render();
+  }
+
+  async function createPosAccount(kind) {
+    try {
+      const res = await api("/api/pos-accounts", { method: "POST", json: { kind } });
+      if (state.data && Array.isArray(res.posAccounts)) state.data.posAccounts = res.posAccounts;
+      state.activePosAccountId = res.accountId;
+      clearLocalCartFields();
+      toast(res.message || "Cuenta abierta.");
+      if (state.mobileCartOpen) openMobileCartSheet(); else render();
+      refreshState(false);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  function confirmDeletePosAccount(acc) {
+    if (!acc) return;
+    openModal(
+      '<h3 class="modal-title">' + ICONS.trash + ' ¿Eliminar / cancelar ' + esc(acc.name) + '?</h3>' +
+      '<p class="muted">Se eliminará esta cuenta (' + (acc.itemCount || 0) + ' producto(s), ' + fmtMoney(acc.total || 0) + ') sin descontar existencias del inventario.</p>' +
+      '<div class="modal-actions">' +
+      '<button type="button" class="btn btn-outline" id="del-acc-cancel">Seguir vendiendo</button>' +
+      '<button type="button" class="btn btn-danger-solid" id="del-acc-ok">Eliminar cuenta</button></div>',
+      (r) => {
+        r.querySelector("#del-acc-cancel").onclick = closeModal;
+        r.querySelector("#del-acc-ok").onclick = async () => {
+          try {
+            const res = await api("/api/pos-accounts/" + encodeURIComponent(acc.id), { method: "DELETE" });
+            if (state.activePosAccountId === acc.id) {
+              state.activePosAccountId = null;
+              clearLocalCartFields();
+            }
+            closeModal();
+            toast(res.message || "Cuenta eliminada.");
+            await refreshState(true);
+          } catch (err) {
+            toast(err.message, true);
+          }
+        };
+      }
+    );
+  }
+
+  function openPosAccountDetailModal(acc) {
+    if (!acc) return;
+    const isOpen = !!(state.data && state.data.activeCashSession);
+    const items = acc.items || [];
+    const linesHtml = items.length === 0
+      ? '<p class="muted" style="text-align:center;padding:12px 0">Esta cuenta todavía no tiene productos cargados.</p>'
+      : '<div class="stack" style="gap:6px;max-height:260px;overflow-y:auto">' +
+        items.map(it =>
+          '<div class="list-item"><div><strong>' + esc(it.name) + '</strong>' +
+          '<div class="tiny tabular">' + fmtQty(it.quantity) + ' ' + esc(it.unit) + ' × ' + fmtMoney(it.salePrice) + '</div></div>' +
+          '<strong class="tabular" style="color:var(--primary)">' + fmtMoney(it.lineTotal) + '</strong></div>'
+        ).join("") + '</div>';
+    openModal(
+      '<h3 class="modal-title">' + (acc.kind === "TABLE" ? ICONS.restaurant : ICONS.person) + ' Cuenta · ' + esc(acc.name) + '</h3>' +
+      '<div class="list-item" style="margin-bottom:10px"><div><div class="tiny">' + (acc.kind === "TABLE" ? "Mesa" : "Cliente") + '</div>' +
+      '<strong style="font-size:13px">Abierta: ' + fmtTime(acc.createdAt) + '</strong></div>' +
+      '<span class="badge primary">' + items.length + ' prod.</span></div>' +
+      linesHtml +
+      (acc.note ? '<p class="tiny" style="margin:8px 0">Nota: ' + esc(acc.note) + '</p>' : '') +
+      '<div style="border-top:1px solid var(--border);margin:10px 0;padding-top:10px">' +
+      '<div class="row-between"><span class="muted">Subtotal</span><span class="tabular">' + fmtMoney(acc.subtotal || 0) + '</span></div>' +
+      ((acc.discount || 0) > 0.004 ? '<div class="row-between" style="color:var(--error)"><span>Descuento</span><span class="tabular">-' + fmtMoney(acc.discount) + '</span></div>' : '') +
+      '<div class="row-between" style="margin-top:6px"><strong>Total de la cuenta</strong><strong class="tabular" style="font-size:18px;color:var(--primary)">' + fmtMoney(acc.total || 0) + '</strong></div></div>' +
+      '<button type="button" class="btn btn-danger btn-block" id="acc-det-del" style="margin-bottom:10px">' + ICONS.trash + '<span>Eliminar / Cancelar ' + (acc.kind === "TABLE" ? "mesa" : "cliente") + '</span></button>' +
+      '<div class="modal-actions">' +
+      '<button type="button" class="btn btn-outline" id="acc-det-close">Cerrar</button>' +
+      '<button type="button" class="btn btn-primary" id="acc-det-pay"' + (isOpen && items.length > 0 ? "" : " disabled") + '>' + ICONS.check + '<span>Cobrar</span></button></div>',
+      (r) => {
+        r.querySelector("#acc-det-close").onclick = closeModal;
+        r.querySelector("#acc-det-del").onclick = () => confirmDeletePosAccount(acc);
+        r.querySelector("#acc-det-pay").onclick = async () => {
+          state.activePosAccountId = acc.id;
+          applyAccountToCartFields(acc);
+          closeModal();
+          await executeCheckout();
+        };
+      }
+    );
+  }
+
+  function renderPosAccountsStrip(inCatalog) {
+    if (!isMultiAccountEnabled()) return "";
+    const s = state.data.settings;
+    const accounts = getVisiblePosAccounts();
+    return '<div class="pos-accounts-strip' + (inCatalog ? " in-catalog" : "") + '">' +
+      '<button type="button" class="pos-acc-chip' + (!state.activePosAccountId ? " active" : "") + '" data-sel-acc="">' +
+      ICONS.receipt + '<span>Ticket</span></button>' +
+      accounts.map(a =>
+        '<button type="button" class="pos-acc-chip' + (state.activePosAccountId === a.id ? " active" : "") + '" data-sel-acc="' + esc(a.id) + '">' +
+        (a.kind === "TABLE" ? ICONS.restaurant : ICONS.person) +
+        '<span>' + esc(a.name) + '</span>' +
+        ((a.items || []).length > 0 ? '<span class="pos-acc-amt">' + fmtMoney(a.total || 0) + '</span>' : '') +
+        '</button>'
+      ).join("") +
+      (s.storeModeEnabled ? '<button type="button" class="pos-acc-chip add-btn" data-add-acc="CLIENT">' + ICONS.plus + '<span>Cliente</span></button>' : '') +
+      (s.restaurantModeEnabled ? '<button type="button" class="pos-acc-chip add-btn" data-add-acc="TABLE">' + ICONS.plus + '<span>Mesa</span></button>' : '') +
+      '</div>';
+  }
+
+  function bindPosAccountStrip(container) {
+    container.querySelectorAll("[data-sel-acc]").forEach(b => {
+      b.onclick = () => selectPosAccount(b.getAttribute("data-sel-acc") || null);
+    });
+    container.querySelectorAll("[data-add-acc]").forEach(b => {
+      b.onclick = () => createPosAccount(b.getAttribute("data-add-acc"));
+    });
+  }
+
   function computeCartTotals() {
     const byId = {};
     (state.data.products || []).forEach(p => { byId[p.id] = p; });
@@ -734,11 +933,12 @@
     const statusText = (admin ? "Admin: " : "Dependiente: ") + d.currentUser.displayName +
       (isOpen ? " · Abierta " + fmtTime(d.activeCashSession.openedAt) : " · Caja cerrada");
 
+    const activeAcc = getActivePosAccount();
     const cartPaneHtml = '<aside class="pos-cart">' +
       '<div class="pos-cart-header">' +
       '<div class="row-between">' +
       '<div style="min-width:0">' +
-      '<div style="font-weight:800;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(d.settings.businessName) + '</div>' +
+      '<div style="font-weight:800;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(activeAcc ? activeAcc.name : d.settings.businessName) + '</div>' +
       '<div class="tiny" style="color:' + (isOpen ? "var(--positive)" : "var(--error)") + ';font-weight:700">' + esc(statusText) + '</div></div>' +
       '<span data-live-pill class="live-pill' + (state.online ? "" : " offline") + '">' +
       '<span class="live-dot' + (state.online ? "" : " offline") + '"></span>' + (state.online ? "En vivo" : "...") + '</span>' +
@@ -746,8 +946,11 @@
       '<div class="row" style="gap:8px">' +
       '<button type="button" class="btn ' + (isOpen ? "btn-soft" : "btn-positive") + ' btn-sm" style="flex:1" id="pos-register-btn">' +
       (isOpen ? ICONS.closure : ICONS.lockOpen) + '<span>' + (isOpen ? "Cerrar caja" : "Abrir Caja") + '</span></button>' +
+      (activeAcc ? '<button type="button" class="btn btn-outline btn-sm" id="pos-consult-acc-btn" title="Consultar cuenta" aria-label="Consultar cuenta">' + ICONS.eye + '</button>' : '') +
+      (activeAcc ? '<button type="button" class="btn btn-danger btn-sm" id="pos-del-acc-btn" title="Eliminar cuenta" aria-label="Eliminar cuenta">' + ICONS.trash + '</button>' : '') +
       '<button type="button" class="btn btn-outline btn-sm" id="pos-logout-btn">' + ICONS.logout + '<span>Salir</span></button>' +
       '</div></div>' +
+      renderPosAccountsStrip(false) +
       '<div class="pos-cart-lines">' + linesHtml + '</div>' +
       '<div class="pos-cart-footer">' + footerHtml + '</div></aside>';
 
@@ -780,6 +983,7 @@
       '<div class="chip-row pos-cats-mobile">' +
       categories.map(c => '<button type="button" class="chip' + (state.posCategory === c ? " active" : "") + '" data-pos-cat="' + esc(c) + '">' + esc(c) + '</button>').join("") +
       '</div>' +
+      (isMultiAccountEnabled() ? '<div class="pos-cats-mobile">' + renderPosAccountsStrip(true) + '</div>' : '') +
       (!isOpen ? '<div class="closed-banner"><div class="row" style="gap:8px;min-width:0">' + ICONS.lockOpen + '<span><strong>Caja cerrada.</strong> Abre la caja para vender.</span></div><button type="button" class="btn btn-positive btn-sm" id="pos-banner-open">Abrir Caja</button></div>' : '') +
       '<div class="pos-grid">' +
       (products.length === 0
@@ -801,11 +1005,37 @@
 
     const mobileBarHtml = '<div class="pos-mobile-bar' + (admin ? " with-nav" : "") + '" id="mob-ticket-bar" role="button" tabindex="0">' +
       '<div class="row" style="gap:10px">' + ICONS.cart +
-      '<div><div style="font-size:11.5px;opacity:0.86">' + (lines.length === 0 ? "Ticket vacío" : fmtQty(totalUnits) + " art. · " + lines.length + " prod.") + '</div>' +
+      '<div><div style="font-size:11.5px;opacity:0.86">' + (activeAcc ? esc(activeAcc.name) + " · " : "") + (lines.length === 0 ? "Vacío" : fmtQty(totalUnits) + " art. · " + lines.length + " prod.") + '</div>' +
       '<strong>' + fmtMoney(total) + '</strong></div></div>' +
       '<span class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#FFFFFF;pointer-events:none">Ver ticket</span></div>';
 
     return '<div class="pos-layout">' + cartPaneHtml + catsPaneHtml + catalogHtml + mobileBarHtml + '</div>';
+  }
+
+  async function executeCheckout(checkoutBtn) {
+    const items = Object.keys(state.cart).map(pid => ({ productId: Number(pid), quantity: state.cart[pid] }));
+    if (!items.length) return;
+    if (checkoutBtn) checkoutBtn.disabled = true;
+    try {
+      const payload = {
+        items,
+        discountAmount: isAdmin() ? Number(state.cartDiscount || 0) : 0,
+        note: state.cartNote,
+        paymentMethod: state.paymentMethod,
+        transferAmount: Number(state.splitTransfer || 0)
+      };
+      if (state.activePosAccountId) payload.accountId = state.activePosAccountId;
+      const res = await api("/api/sales", { method: "POST", json: payload });
+      state.activePosAccountId = null;
+      clearLocalCartFields();
+      closeModal();
+      toast(res.message || "Venta cobrada");
+      await refreshState(true);
+      if (res.ticket) openTicketModal(res.ticket);
+    } catch (err) {
+      toast(err.message, true);
+      if (checkoutBtn) checkoutBtn.disabled = false;
+    }
   }
 
   function bindCartHandlers(container, prefix) {
@@ -817,6 +1047,7 @@
         const next = (state.cart[pid] || 0) + 1;
         if (next > p.stock + 0.0001) { toast("Stock máximo disponible: " + fmtQty(p.stock) + " " + p.unit, true); return; }
         state.cart[pid] = next;
+        syncActiveAccountToServer();
         if (prefix === "sh-") openMobileCartSheet();
         else render();
       };
@@ -826,6 +1057,7 @@
         const pid = Number(b.getAttribute("data-dec"));
         const next = (state.cart[pid] || 0) - 1;
         if (next <= 0.0001) delete state.cart[pid]; else state.cart[pid] = next;
+        syncActiveAccountToServer();
         if (prefix === "sh-") openMobileCartSheet();
         else render();
       };
@@ -833,13 +1065,15 @@
     container.querySelectorAll("[data-rm]").forEach(b => {
       b.onclick = () => {
         delete state.cart[Number(b.getAttribute("data-rm"))];
+        syncActiveAccountToServer();
         if (prefix === "sh-") openMobileCartSheet();
         else render();
       };
     });
     const clearBtn = container.querySelector("#" + prefix + "pos-clear-btn");
     if (clearBtn) clearBtn.onclick = () => {
-      state.cart = {}; state.cartDiscount = 0; state.cartNote = ""; state.paymentMethod = "CASH"; state.splitTransfer = "";
+      clearLocalCartFields();
+      syncActiveAccountToServer();
       if (prefix === "sh-") openMobileCartSheet(); else render();
     };
     const payToggle = container.querySelector("#" + prefix + "pos-pay-toggle");
@@ -851,62 +1085,45 @@
     container.querySelectorAll("[data-pay]").forEach(b => {
       b.onclick = () => {
         state.paymentMethod = b.getAttribute("data-pay");
+        syncActiveAccountToServer();
         if (prefix === "sh-") openMobileCartSheet(); else render();
       };
     });
     const splitEl = container.querySelector("#" + prefix + "pos-split-transfer");
-    if (splitEl) splitEl.oninput = () => { state.splitTransfer = splitEl.value; };
+    if (splitEl) splitEl.oninput = () => { state.splitTransfer = splitEl.value; syncActiveAccountToServer(); };
     const discEl = container.querySelector("#" + prefix + "pos-discount");
     if (discEl) discEl.onchange = () => {
       state.cartDiscount = Number(discEl.value || 0);
+      syncActiveAccountToServer();
       if (prefix === "sh-") openMobileCartSheet(); else render();
     };
     const noteEl = container.querySelector("#" + prefix + "pos-note");
-    if (noteEl) noteEl.oninput = () => { state.cartNote = noteEl.value; };
+    if (noteEl) noteEl.oninput = () => { state.cartNote = noteEl.value; syncActiveAccountToServer(); };
 
     const checkoutBtn = container.querySelector("#" + prefix + "pos-checkout-btn");
-    if (checkoutBtn) checkoutBtn.onclick = async () => {
-      const items = Object.keys(state.cart).map(pid => ({ productId: Number(pid), quantity: state.cart[pid] }));
-      if (!items.length) return;
-      checkoutBtn.disabled = true;
-      try {
-        const res = await api("/api/sales", {
-          method: "POST",
-          json: {
-            items,
-            discountAmount: isAdmin() ? Number(state.cartDiscount || 0) : 0,
-            note: state.cartNote,
-            paymentMethod: state.paymentMethod,
-            transferAmount: Number(state.splitTransfer || 0)
-          }
-        });
-        state.cart = {};
-        state.cartDiscount = 0;
-        state.cartNote = "";
-        state.paymentMethod = "CASH";
-        state.splitTransfer = "";
-        state.payExpanded = false;
-        closeModal();
-        toast(res.message || "Venta cobrada");
-        await refreshState(true);
-        if (res.ticket) openTicketModal(res.ticket);
-      } catch (err) {
-        toast(err.message, true);
-        checkoutBtn.disabled = false;
-      }
-    };
+    if (checkoutBtn) checkoutBtn.onclick = () => executeCheckout(checkoutBtn);
   }
 
   function openMobileCartSheet() {
     state.mobileCartOpen = true;
+    const activeAcc = getActivePosAccount();
     const { linesHtml, footerHtml } = renderCartControlsInner(true);
     openModal(
-      '<div class="row-between" style="margin-bottom:10px"><h3 class="modal-title" style="margin:0">' + ICONS.cart + ' Ticket actual</h3>' +
-      '<button type="button" class="btn btn-outline btn-icon" style="width:38px;min-width:38px;min-height:38px" id="sh-close">' + ICONS.close + '</button></div>' +
+      '<div class="row-between" style="margin-bottom:8px"><h3 class="modal-title" style="margin:0">' + (activeAcc ? (activeAcc.kind === "TABLE" ? ICONS.restaurant : ICONS.person) : ICONS.cart) + ' ' + esc(activeAcc ? activeAcc.name : "Ticket actual") + '</h3>' +
+      '<div class="row" style="gap:6px">' +
+      (activeAcc ? '<button type="button" class="btn btn-outline btn-icon" style="width:38px;min-width:38px;min-height:38px" id="sh-consult-acc" aria-label="Consultar cuenta">' + ICONS.eye + '</button>' : '') +
+      (activeAcc ? '<button type="button" class="btn btn-danger btn-icon" style="width:38px;min-width:38px;min-height:38px" id="sh-del-acc" aria-label="Eliminar cuenta">' + ICONS.trash + '</button>' : '') +
+      '<button type="button" class="btn btn-outline btn-icon" style="width:38px;min-width:38px;min-height:38px" id="sh-close">' + ICONS.close + '</button></div></div>' +
+      (isMultiAccountEnabled() ? '<div style="margin:-2px -4px 10px">' + renderPosAccountsStrip(false) + '</div>' : '') +
       '<div class="stack" style="gap:8px;max-height:42vh;max-height:42dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;margin-bottom:12px">' + linesHtml + '</div>' +
       '<div class="stack" style="gap:8px">' + footerHtml + '</div>',
       (root) => {
         root.querySelector("#sh-close").onclick = () => { closeModal(); render(); };
+        const consultBtn = root.querySelector("#sh-consult-acc");
+        if (consultBtn && activeAcc) consultBtn.onclick = () => openPosAccountDetailModal(activeAcc);
+        const delBtn = root.querySelector("#sh-del-acc");
+        if (delBtn && activeAcc) delBtn.onclick = () => confirmDeletePosAccount(activeAcc);
+        bindPosAccountStrip(root);
         bindCartHandlers(root, "sh-");
       }
     );
@@ -914,8 +1131,13 @@
 
   function bindPos() {
     const isOpen = !!state.data.activeCashSession;
+    const activeAcc = getActivePosAccount();
     document.getElementById("pos-logout-btn").onclick = confirmLogout;
     document.getElementById("pos-register-btn").onclick = () => isOpen ? openCloseRegisterModal() : openStartRegisterModal();
+    const consultBtn = document.getElementById("pos-consult-acc-btn");
+    if (consultBtn && activeAcc) consultBtn.onclick = () => openPosAccountDetailModal(activeAcc);
+    const delAccBtn = document.getElementById("pos-del-acc-btn");
+    if (delAccBtn && activeAcc) delAccBtn.onclick = () => confirmDeletePosAccount(activeAcc);
     const mobLogout = document.getElementById("mob-logout-btn");
     if (mobLogout) mobLogout.onclick = confirmLogout;
     const mobReg = document.getElementById("mob-register-btn");
@@ -946,9 +1168,11 @@
         const next = (state.cart[pid] || 0) + 1;
         if (next > p.stock + 0.0001) { toast("Stock máximo disponible: " + fmtQty(p.stock) + " " + p.unit, true); return; }
         state.cart[pid] = next;
+        syncActiveAccountToServer();
         render();
       };
     });
+    bindPosAccountStrip(document);
     bindCartHandlers(document, "");
   }
 
@@ -1485,6 +1709,10 @@
     const s = d.settings;
     let body = "";
     if (state.settingsSubTab === 0) {
+      const devLabel = (s.storeModeEnabled && s.restaurantModeEnabled) ? "Tienda + Restaurante"
+        : s.storeModeEnabled ? "Modo Tienda"
+        : s.restaurantModeEnabled ? "Modo Restaurante"
+        : "Estándar";
       body = '<div class="grid-2">' +
         '<div class="card stack">' +
         '<h2 class="card-title">' + ICONS.shield + ' Licencia de Mercadito</h2>' +
@@ -1492,6 +1720,11 @@
         '<div class="tiny tabular" id="license-countdown-text">' + (s.licenseIsPro ? "Sin fecha de caducidad" : fmtRemaining(s.licenseRemainingMillis)) + '</div></div>' +
         '<span class="badge primary">' + (s.licenseIsPro ? "PRO" : "ACTIVA") + '</span></div>' +
         '<button type="button" class="btn btn-soft btn-block" id="set-renew-btn">' + ICONS.shield + '<span>Renovar licencia</span></button></div>' +
+        '<div class="card stack">' +
+        '<div class="row-between"><h2 class="card-title" style="margin:0">' + ICONS.code + ' Desarrollador</h2>' +
+        '<span class="badge' + ((s.storeModeEnabled || s.restaurantModeEnabled) ? " primary" : "") + '">' + esc(devLabel) + '</span></div>' +
+        '<p class="muted" style="margin:0">Exclusivo del dueño con la contraseña maestra de activación. Permite activar Modo Tienda (Clientes) y/o Modo Restaurante (Mesas).</p>' +
+        '<button type="button" class="btn btn-outline btn-block" id="set-dev-btn">' + ICONS.code + '<span>Abrir opciones de Desarrollador</span></button></div>' +
         '<div class="card stack">' +
         '<h2 class="card-title">' + ICONS.sun + ' Apariencia y moneda</h2>' +
         '<div class="seg-row" style="margin-bottom:0">' +
@@ -1589,22 +1822,117 @@
       };
       document.getElementById("set-renew-btn").onclick = () => {
         const plans = state.data.licensePlans || [];
+        const s = state.data.settings;
+        const now = Date.now() + state.serverNowOffset;
+        const extendsActive = !s.licenseIsPro && s.licenseExpiresAt && s.licenseExpiresAt > now;
+        let useManual = false;
         openModal(
           '<h3 class="modal-title">' + ICONS.shield + ' Renovar licencia</h3>' +
           '<p class="muted">Solo el dueño de la aplicación puede renovar la licencia con la contraseña maestra.</p>' +
           '<div class="field"><label>Contraseña maestra de activación</label><input class="input" id="rn-pass" type="password"/></div>' +
-          '<div class="field"><label>Nuevo plan</label><select class="select" id="rn-plan">' +
+          '<div class="row" style="gap:8px;margin-bottom:10px">' +
+          '<button type="button" class="chip active" id="rn-mode-preset" style="flex:1;min-height:40px">Predefinido</button>' +
+          '<button type="button" class="chip" id="rn-mode-manual" style="flex:1;min-height:40px">Añadir días</button></div>' +
+          '<div id="rn-preset-wrap" class="field"><label>Nuevo plan</label><select class="select" id="rn-plan">' +
           plans.map(p => '<option value="' + esc(p.code) + '">' + esc(p.label) + '</option>').join("") + '</select></div>' +
+          '<div id="rn-manual-wrap" class="field" style="display:none"><label>Cantidad de días (1 - 36500)</label>' +
+          '<input class="input tabular" id="rn-days" type="number" min="1" max="36500" step="1" placeholder="Ej: 45"/>' +
+          '<div class="tiny" id="rn-days-hint" style="margin-top:4px">' + (extendsActive ? "Se sumarán a la fecha de vencimiento actual." : "Comenzarán a contar desde ahora.") + '</div></div>' +
           '<div class="modal-actions"><button type="button" class="btn btn-outline" id="rn-cancel">Cancelar</button><button type="button" class="btn btn-primary" id="rn-ok">Renovar</button></div>',
           (r) => {
+            const pBtn = r.querySelector("#rn-mode-preset");
+            const mBtn = r.querySelector("#rn-mode-manual");
+            const pWrap = r.querySelector("#rn-preset-wrap");
+            const mWrap = r.querySelector("#rn-manual-wrap");
+            const okBtn = r.querySelector("#rn-ok");
+            const daysEl = r.querySelector("#rn-days");
+            const hintEl = r.querySelector("#rn-days-hint");
+            const syncMode = () => {
+              pBtn.classList.toggle("active", !useManual);
+              mBtn.classList.toggle("active", useManual);
+              pWrap.style.display = useManual ? "none" : "block";
+              mWrap.style.display = useManual ? "block" : "none";
+              okBtn.textContent = useManual ? "Añadir días" : "Renovar";
+            };
+            pBtn.onclick = () => { useManual = false; syncMode(); };
+            mBtn.onclick = () => { useManual = true; syncMode(); };
+            daysEl.oninput = () => {
+              const days = parseInt(daysEl.value, 10);
+              if (days >= 1 && days <= 36500) {
+                const base = extendsActive ? s.licenseExpiresAt : (Date.now() + state.serverNowOffset);
+                const exp = new Date(base + days * 86400000);
+                hintEl.textContent = (extendsActive ? "Se sumarán +" : "Activa por ") + days + " día(s) · Vence: " +
+                  pad2(exp.getDate()) + "/" + pad2(exp.getMonth() + 1) + "/" + exp.getFullYear() + " " +
+                  pad2(exp.getHours()) + ":" + pad2(exp.getMinutes());
+              } else {
+                hintEl.textContent = extendsActive ? "Se sumarán a la fecha de vencimiento actual." : "Comenzarán a contar desde ahora.";
+              }
+            };
             r.querySelector("#rn-cancel").onclick = closeModal;
-            r.querySelector("#rn-ok").onclick = async () => {
+            okBtn.onclick = async () => {
+              const masterPassword = r.querySelector("#rn-pass").value;
+              const payload = { masterPassword };
+              if (useManual) {
+                const days = parseInt(daysEl.value, 10);
+                if (!days || days < 1 || days > 36500) { toast("Introduce días entre 1 y 36500.", true); return; }
+                payload.customDays = days;
+              } else {
+                payload.plan = r.querySelector("#rn-plan").value;
+              }
               try {
-                const res = await api("/api/license/renew", {
-                  method: "POST",
-                  json: { masterPassword: r.querySelector("#rn-pass").value, plan: r.querySelector("#rn-plan").value }
-                });
+                const res = await api("/api/license/renew", { method: "POST", json: payload });
                 closeModal(); toast(res.message); await refreshState(true);
+              } catch (err) { toast(err.message, true); }
+            };
+          }
+        );
+      };
+      document.getElementById("set-dev-btn").onclick = () => {
+        openModal(
+          '<h3 class="modal-title">' + ICONS.code + ' Acceso Desarrollador</h3>' +
+          '<p class="muted">Introduce la contraseña maestra de activación de la aplicación para configurar Modo Tienda y Modo Restaurante.</p>' +
+          '<div class="field"><label>Contraseña maestra de activación</label><input class="input" id="dev-pass" type="password"/></div>' +
+          '<div class="modal-actions"><button type="button" class="btn btn-outline" id="dev-cancel">Cancelar</button><button type="button" class="btn btn-primary" id="dev-verify">Validar</button></div>',
+          (r) => {
+            r.querySelector("#dev-cancel").onclick = closeModal;
+            r.querySelector("#dev-verify").onclick = async () => {
+              const masterPassword = r.querySelector("#dev-pass").value;
+              try {
+                const res = await api("/api/developer/verify", { method: "POST", json: { masterPassword } });
+                let storeOn = !!res.storeModeEnabled;
+                let restOn = !!res.restaurantModeEnabled;
+                openModal(
+                  '<h3 class="modal-title">' + ICONS.code + ' Opciones de Desarrollador</h3>' +
+                  '<p class="muted" style="margin-bottom:10px">Puedes activar Modo Tienda, Modo Restaurante o ambos a la vez. Se sincroniza al instante con la app.</p>' +
+                  '<div class="stack" style="gap:10px;margin-bottom:14px">' +
+                  '<div class="dev-mode-card' + (storeOn ? " on" : "") + '" id="dev-store-card" role="switch" aria-checked="' + storeOn + '">' +
+                  '<span class="icon-box">' + ICONS.person + '</span>' +
+                  '<div class="dev-mode-card-body"><div class="dev-mode-card-title">Modo Tienda <span class="badge primary">Clientes</span></div>' +
+                  '<div class="dev-mode-card-desc">Atiende varios clientes a la vez abriendo una cuenta por cliente desde la caja.</div></div>' +
+                  '<span class="dev-switch"></span></div>' +
+                  '<div class="dev-mode-card' + (restOn ? " on" : "") + '" id="dev-rest-card" role="switch" aria-checked="' + restOn + '">' +
+                  '<span class="icon-box">' + ICONS.restaurant + '</span>' +
+                  '<div class="dev-mode-card-body"><div class="dev-mode-card-title">Modo Restaurante <span class="badge primary">Mesas</span></div>' +
+                  '<div class="dev-mode-card-desc">Administra varias mesas simultáneas, consulta cuentas en cada momento, cancela o cobra.</div></div>' +
+                  '<span class="dev-switch"></span></div></div>' +
+                  '<div class="modal-actions"><button type="button" class="btn btn-outline" id="dev-s-cancel">Cancelar</button><button type="button" class="btn btn-primary" id="dev-s-save">' + ICONS.check + '<span>Guardar</span></button></div>',
+                  (r2) => {
+                    const sc = r2.querySelector("#dev-store-card");
+                    const rc = r2.querySelector("#dev-rest-card");
+                    sc.onclick = () => { storeOn = !storeOn; sc.classList.toggle("on", storeOn); sc.setAttribute("aria-checked", storeOn); };
+                    rc.onclick = () => { restOn = !restOn; rc.classList.toggle("on", restOn); rc.setAttribute("aria-checked", restOn); };
+                    r2.querySelector("#dev-s-cancel").onclick = closeModal;
+                    r2.querySelector("#dev-s-save").onclick = async () => {
+                      try {
+                        const sr = await api("/api/developer/modes", {
+                          method: "PUT",
+                          json: { masterPassword, storeModeEnabled: storeOn, restaurantModeEnabled: restOn }
+                        });
+                        closeModal(); toast(sr.message || "Guardado."); await refreshState(true);
+                      } catch (err) { toast(err.message, true); }
+                    };
+                  }
+                );
               } catch (err) { toast(err.message, true); }
             };
           }

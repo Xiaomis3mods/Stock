@@ -25,8 +25,14 @@ data class BusinessSettings(
     val licenseActivatedAt: Long = 0L,
     val licenseExpiresAt: Long? = null,
     val licenseLastSeenAt: Long = 0L,
+    val licenseCustomLabel: String = "",
+    val storeModeEnabled: Boolean = false,
+    val restaurantModeEnabled: Boolean = false,
     val businessUpdatedAt: Long = 0L
 ) {
+    val licenseDisplayLabel: String
+        get() = licenseCustomLabel.ifBlank { licensePlan.label }
+
     fun effectiveNow(wallClockMillis: Long = System.currentTimeMillis()): Long {
         return maxOf(wallClockMillis, licenseLastSeenAt)
     }
@@ -76,6 +82,9 @@ class SettingsRepository(context: Context) {
             licenseActivatedAt = prefs.getLong("license_activated_at", 0L),
             licenseExpiresAt = expiresAt,
             licenseLastSeenAt = prefs.getLong("license_last_seen_at", 0L),
+            licenseCustomLabel = prefs.getString("license_custom_label", "").orEmpty(),
+            storeModeEnabled = prefs.getBoolean("store_mode_enabled", false),
+            restaurantModeEnabled = prefs.getBoolean("restaurant_mode_enabled", false),
             businessUpdatedAt = prefs.getLong("business_updated_at", 0L)
         )
     }
@@ -95,6 +104,7 @@ class SettingsRepository(context: Context) {
             address = updated.address.trim(),
             currencySymbol = normalizeCurrency(updated.currencySymbol),
             licenseExpiresAt = if (updated.licensePlan.isPro) null else updated.licenseExpiresAt,
+            licenseCustomLabel = if (updated.licensePlan.isPro) "" else updated.licenseCustomLabel.trim(),
             businessUpdatedAt = nextBusinessUpdatedAt
         )
         prefs.edit()
@@ -110,6 +120,9 @@ class SettingsRepository(context: Context) {
             .putLong("license_activated_at", clean.licenseActivatedAt)
             .putLong("license_expires_at", clean.licenseExpiresAt ?: -1L)
             .putLong("license_last_seen_at", clean.licenseLastSeenAt)
+            .putString("license_custom_label", clean.licenseCustomLabel)
+            .putBoolean("store_mode_enabled", clean.storeModeEnabled)
+            .putBoolean("restaurant_mode_enabled", clean.restaurantModeEnabled)
             .putLong("business_updated_at", clean.businessUpdatedAt)
             .apply()
         _settings.value = clean
@@ -127,6 +140,7 @@ class SettingsRepository(context: Context) {
                 licenseActivatedAt = activatedAt,
                 licenseExpiresAt = expiresAt,
                 licenseLastSeenAt = maxOf(updated.licenseLastSeenAt, now),
+                licenseCustomLabel = "",
                 businessUpdatedAt = maxOf(updated.businessUpdatedAt, now)
             )
         )
@@ -144,7 +158,50 @@ class SettingsRepository(context: Context) {
                 licensePlan = plan,
                 licenseActivatedAt = nowMillis,
                 licenseExpiresAt = expiresAt,
-                licenseLastSeenAt = nextLastSeen
+                licenseLastSeenAt = nextLastSeen,
+                licenseCustomLabel = ""
+            )
+        )
+    }
+
+    /**
+     * Manually adds 1..36500 days to the license.
+     * If a timed license is currently active, extends from its current expiration date;
+     * otherwise starts a new timed license from nowMillis.
+     */
+    fun renewLicenseAddDays(days: Int, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (days !in 1..36_500) return false
+        val current = _settings.value
+        val effNow = current.effectiveNow(nowMillis)
+        val addedMillis = days.toLong() * 86_400_000L
+        val currentExpires = current.licenseExpiresAt
+        val extendsActive = !current.licensePlan.isPro && currentExpires != null && currentExpires > effNow
+        val baseMillis = if (extendsActive) currentExpires!! else nowMillis
+        val nextExpires = baseMillis + addedMillis
+        val nextActivated = if (extendsActive && current.licenseActivatedAt > 0L) current.licenseActivatedAt else nowMillis
+        val label = if (extendsActive) {
+            if (days == 1) "Extendida (+1 día)" else "Extendida (+$days días)"
+        } else {
+            if (days == 1) "1 día (manual)" else "$days días (manual)"
+        }
+        updateSettings(
+            current.copy(
+                // Ensure a non-Pro plan so readSettings() preserves licenseExpiresAt
+                licensePlan = if (current.licensePlan.isPro) LicensePlan.HOUR_24 else current.licensePlan,
+                licenseActivatedAt = nextActivated,
+                licenseExpiresAt = nextExpires,
+                licenseLastSeenAt = maxOf(nowMillis, current.licenseLastSeenAt),
+                licenseCustomLabel = label
+            )
+        )
+        return true
+    }
+
+    fun setDeveloperModes(storeEnabled: Boolean, restaurantEnabled: Boolean) {
+        updateSettings(
+            _settings.value.copy(
+                storeModeEnabled = storeEnabled,
+                restaurantModeEnabled = restaurantEnabled
             )
         )
     }

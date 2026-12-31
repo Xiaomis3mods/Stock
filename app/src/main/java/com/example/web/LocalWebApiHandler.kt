@@ -15,6 +15,8 @@ import com.example.data.MovementEntity
 import com.example.data.MovementType
 import com.example.data.OperationResult
 import com.example.data.PaymentMethod
+import com.example.data.PosAccountKind
+import com.example.data.PosAccountsManager
 import com.example.data.ProductEntity
 import com.example.data.SettingsRepository
 import com.example.data.ThemeMode
@@ -36,6 +38,7 @@ class LocalWebApiHandler(
     private val context: Context,
     private val repository: MarketRepository,
     private val settingsRepository: SettingsRepository,
+    private val posAccountsManager: PosAccountsManager,
     private val onDataMutated: (Boolean) -> Unit
 ) {
     private val appContext = context.applicationContext
@@ -86,6 +89,20 @@ class LocalWebApiHandler(
 
         if (path == "/api/register/close" && method == "POST") {
             return handleCloseRegister(req, liveUser)
+        }
+
+        if (path == "/api/pos-accounts" && method == "POST") {
+            return handleCreatePosAccount(req)
+        }
+        if (path.startsWith("/api/pos-accounts/") && method == "PUT") {
+            val id = path.removePrefix("/api/pos-accounts/").trim()
+            if (id.isBlank()) return HttpResponse.jsonError(400, "ID de cuenta inválido.")
+            return handleUpdatePosAccount(id, req, liveUser)
+        }
+        if (path.startsWith("/api/pos-accounts/") && method == "DELETE") {
+            val id = path.removePrefix("/api/pos-accounts/").trim()
+            if (id.isBlank()) return HttpResponse.jsonError(400, "ID de cuenta inválido.")
+            return handleDeletePosAccount(id)
         }
 
         // Everything below is strictly ADMIN-only
@@ -147,6 +164,8 @@ class LocalWebApiHandler(
             path == "/api/business" && method == "PUT" -> handleUpdateBusiness(req)
             path == "/api/settings/appearance" && method == "PUT" -> handleUpdateAppearance(req)
             path == "/api/license/renew" && method == "POST" -> handleRenewLicense(req)
+            path == "/api/developer/verify" && method == "POST" -> handleVerifyDeveloper(req)
+            path == "/api/developer/modes" && method == "PUT" -> handleUpdateDeveloperModes(req)
             path == "/api/backup" && method == "GET" -> handleExportBackup()
             path == "/api/maintenance/clear-movements" && method == "POST" -> handleClearMovements()
             path == "/api/maintenance/reset-all" && method == "POST" -> handleResetAll()
@@ -264,6 +283,7 @@ class LocalWebApiHandler(
             .put("products", JSONArray().apply {
                 products.forEach { put(serializeProduct(it, includeCost = isAdmin)) }
             })
+            .put("posAccounts", posAccountsManager.toJsonArray(products.associateBy { it.id }))
             .put("activeCashSession", activeSession?.let { serializeSession(it) } ?: JSONObject.NULL)
             .put("shiftPreview", buildClosurePreviewJson(todayKey, activeSession, movements, closures))
             .put("licensePlans", JSONArray().apply {
@@ -384,7 +404,15 @@ class LocalWebApiHandler(
             cashPortion <= 0.004 -> PaymentMethod.TRANSFER
             else -> PaymentMethod.MIXED
         }
-        val note = json.optString("note", "").trim().take(200)
+        val accountId = json.optString("accountId", "").trim().takeIf { it.isNotBlank() }
+        val account = accountId?.let { posAccountsManager.getAccount(it) }
+        val rawNote = json.optString("note", "").trim().take(200)
+        val note = if (account != null) {
+            val prefix = "[${account.name}]"
+            if (rawNote.startsWith(prefix)) rawNote else listOf(prefix, rawNote).filter { it.isNotBlank() }.joinToString(" ")
+        } else {
+            rawNote
+        }
         val saleTs = System.currentTimeMillis()
         val result = withContext(Dispatchers.IO) {
             repository.recordCartSale(
@@ -401,6 +429,9 @@ class LocalWebApiHandler(
         }
         return when (result) {
             is OperationResult.Success -> {
+                if (accountId != null) {
+                    posAccountsManager.deleteAccount(accountId)
+                }
                 onDataMutated(true)
                 val ticketItems = JSONArray()
                 items.forEach { (pid, qty) ->
@@ -747,10 +778,129 @@ class LocalWebApiHandler(
         if (!settingsRepository.verifyAdminPassword(masterPassword)) {
             return HttpResponse.jsonError(403, "Contraseña maestra incorrecta. Solo el dueño puede renovar la licencia.")
         }
+        if (json.has("customDays") && !json.isNull("customDays")) {
+            val days = json.optInt("customDays", -1)
+            if (!settingsRepository.renewLicenseAddDays(days)) {
+                return HttpResponse.jsonError(400, "Introduce una cantidad válida de días entre 1 y 36500.")
+            }
+            onDataMutated(false)
+            return HttpResponse.json(200, JSONObject().put("message", "Licencia actualizada (+$days día(s))."))
+        }
         val plan = LicensePlan.fromCodeOrName(json.optString("plan", ""))
         settingsRepository.renewLicense(plan)
         onDataMutated(false)
         return HttpResponse.json(200, JSONObject().put("message", "Licencia renovada: ${plan.label}."))
+    }
+
+    private fun handleVerifyDeveloper(req: HttpRequest): HttpResponse {
+        val json = parseBody(req) ?: return HttpResponse.jsonError(400, "Datos inválidos.")
+        val masterPassword = json.optString("masterPassword", "")
+        if (!settingsRepository.verifyAdminPassword(masterPassword)) {
+            return HttpResponse.jsonError(403, "Contraseña maestra incorrecta. Solo el dueño puede acceder a Desarrollador.")
+        }
+        val s = settingsRepository.settings.value
+        return HttpResponse.json(
+            200,
+            JSONObject()
+                .put("ok", true)
+                .put("storeModeEnabled", s.storeModeEnabled)
+                .put("restaurantModeEnabled", s.restaurantModeEnabled)
+        )
+    }
+
+    private fun handleUpdateDeveloperModes(req: HttpRequest): HttpResponse {
+        val json = parseBody(req) ?: return HttpResponse.jsonError(400, "Datos inválidos.")
+        val masterPassword = json.optString("masterPassword", "")
+        if (!settingsRepository.verifyAdminPassword(masterPassword)) {
+            return HttpResponse.jsonError(403, "Contraseña maestra incorrecta. Solo el dueño puede modificar estos ajustes.")
+        }
+        val storeEnabled = json.optBoolean("storeModeEnabled", false)
+        val restaurantEnabled = json.optBoolean("restaurantModeEnabled", false)
+        settingsRepository.setDeveloperModes(storeEnabled, restaurantEnabled)
+        onDataMutated(false)
+        val label = when {
+            storeEnabled && restaurantEnabled -> "Modo Tienda + Modo Restaurante"
+            storeEnabled -> "Modo Tienda"
+            restaurantEnabled -> "Modo Restaurante"
+            else -> "Modo Estándar"
+        }
+        return HttpResponse.json(200, JSONObject().put("message", "Configuración de Desarrollador guardada: $label."))
+    }
+
+    private suspend fun handleCreatePosAccount(req: HttpRequest): HttpResponse {
+        val json = parseBody(req) ?: return HttpResponse.jsonError(400, "Datos inválidos.")
+        val kind = PosAccountKind.fromCode(json.optString("kind", PosAccountKind.CLIENT.code))
+        val settings = settingsRepository.settings.value
+        val allowed = (kind == PosAccountKind.CLIENT && settings.storeModeEnabled) ||
+            (kind == PosAccountKind.TABLE && settings.restaurantModeEnabled)
+        if (!allowed) {
+            return HttpResponse.jsonError(400, "El modo ${kind.singularLabel} no está habilitado.")
+        }
+        val customName = json.optString("name", "").trim()
+        val created = posAccountsManager.createAccount(kind, customName)
+        onDataMutated(false)
+        val productsById = withContext(Dispatchers.IO) { repository.products.first().associateBy { it.id } }
+        val resp = JSONObject()
+            .put("message", "${created.name} abierto.")
+            .put("accountId", created.id)
+            .put("posAccounts", posAccountsManager.toJsonArray(productsById))
+        return HttpResponse.json(200, resp)
+    }
+
+    private suspend fun handleUpdatePosAccount(id: String, req: HttpRequest, user: UserEntity): HttpResponse {
+        val json = parseBody(req) ?: return HttpResponse.jsonError(400, "Datos inválidos.")
+        val existing = posAccountsManager.getAccount(id)
+            ?: return HttpResponse.jsonError(404, "La cuenta ya no existe.")
+        val items: Map<Long, Double>? = if (json.has("items") && !json.isNull("items")) {
+            val map = linkedMapOf<Long, Double>()
+            val arr = json.optJSONArray("items")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val pid = obj.optLong("productId", -1L)
+                    val qty = obj.optDouble("quantity", 0.0)
+                    if (pid > 0L && qty.isFinite() && qty > 0.0001) map[pid] = qty
+                }
+            }
+            map
+        } else null
+
+        val nextDiscount: Double? = if (json.has("discount") && user.role == UserRole.ADMIN) {
+            json.optDouble("discount", 0.0).takeIf { it.isFinite() }?.coerceAtLeast(0.0)
+        } else null
+
+        val nextNote: String? = if (json.has("note")) json.optString("note", "").take(200) else null
+        val nextName: String? = if (json.has("name")) json.optString("name", "").trim().take(40) else null
+        val nextPaymentMethod: PaymentMethod? = if (json.has("paymentMethod")) {
+            runCatching {
+                PaymentMethod.valueOf(json.optString("paymentMethod", existing.paymentMethod.name).uppercase(Locale.US))
+            }.getOrNull()
+        } else null
+        val nextTransfer = if (json.has("splitTransferInput")) json.optString("splitTransferInput", "") else null
+        val nextCash = if (json.has("splitCashInput")) json.optString("splitCashInput", "") else null
+
+        posAccountsManager.updateAccount(
+            id = id,
+            items = items,
+            name = nextName,
+            discount = nextDiscount,
+            note = nextNote,
+            paymentMethod = nextPaymentMethod,
+            splitTransferInput = nextTransfer,
+            splitCashInput = nextCash
+        )
+        onDataMutated(false)
+        return HttpResponse.json(200, JSONObject().put("ok", true))
+    }
+
+    private fun handleDeletePosAccount(id: String): HttpResponse {
+        val target = posAccountsManager.getAccount(id)
+        val removed = posAccountsManager.deleteAccount(id)
+        if (!removed) {
+            return HttpResponse.jsonError(404, "La cuenta ya no existe.")
+        }
+        onDataMutated(false)
+        return HttpResponse.json(200, JSONObject().put("message", "${target?.name ?: "Cuenta"} eliminada."))
     }
 
     private suspend fun handleExportBackup(): HttpResponse {
@@ -812,10 +962,13 @@ class LocalWebApiHandler(
             .put("currencySymbol", s.currencySymbol)
             .put("themeMode", s.themeMode.name)
             .put("licensePlanCode", s.licensePlan.code)
-            .put("licensePlanLabel", s.licensePlan.label)
+            .put("licensePlanLabel", s.licenseDisplayLabel)
+            .put("licenseCustomLabel", s.licenseCustomLabel)
             .put("licenseIsPro", s.licensePlan.isPro || s.licenseExpiresAt == null)
             .put("licenseExpiresAt", s.licenseExpiresAt ?: JSONObject.NULL)
             .put("licenseRemainingMillis", s.remainingLicenseMillis(now) ?: JSONObject.NULL)
+            .put("storeModeEnabled", s.storeModeEnabled)
+            .put("restaurantModeEnabled", s.restaurantModeEnabled)
     }
 
     private fun serializeProduct(p: ProductEntity, includeCost: Boolean): JSONObject {

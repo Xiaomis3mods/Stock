@@ -64,6 +64,8 @@ import com.example.sync.DirectLinkUiState
 import com.example.sync.DiscoveredPeer
 import com.example.sync.SyncUiState
 import com.example.ui.MercaditoUiState
+import com.example.ui.components.DeveloperModeDialog
+import com.example.ui.components.DeveloperSettingsCard
 import com.example.ui.components.LicenseStatusCard
 import com.example.ui.components.LocalWebServerCard
 import com.example.ui.components.LocalWifiSyncCard
@@ -108,6 +110,8 @@ fun SettingsScreen(
     onResetAllData: () -> Unit,
     onVerifyMasterPassword: (String) -> Boolean = { false },
     onRenewLicenseWithMasterKey: (String, LicensePlan) -> Boolean = { _, _ -> false },
+    onRenewLicenseAddDaysWithMasterKey: (String, Int) -> Boolean = { _, _ -> false },
+    onUpdateDeveloperModesWithMasterKey: (String, Boolean, Boolean) -> Boolean = { _, _, _ -> false },
     webServerState: WebServerUiState = WebServerUiState(),
     onToggleWebServer: (Boolean) -> Unit = {},
     onRefreshWebServerIp: () -> Unit = {},
@@ -118,13 +122,26 @@ fun SettingsScreen(
     var showClearMovementsDialog by remember { mutableStateOf(false) }
     var showResetAllDialog by remember { mutableStateOf(false) }
     var showRenewLicenseDialog by remember { mutableStateOf(false) }
+    var showDeveloperDialog by remember { mutableStateOf(false) }
 
     if (showRenewLicenseDialog) {
         RenewLicenseDialog(
             currentPlan = state.settings.licensePlan,
+            currentExpiresAt = state.settings.licenseExpiresAt,
             onVerifyMasterPassword = onVerifyMasterPassword,
             onRenewWithMasterPassword = onRenewLicenseWithMasterKey,
+            onRenewCustomDaysWithMasterPassword = onRenewLicenseAddDaysWithMasterKey,
             onDismiss = { showRenewLicenseDialog = false }
+        )
+    }
+
+    if (showDeveloperDialog) {
+        DeveloperModeDialog(
+            storeModeEnabled = state.settings.storeModeEnabled,
+            restaurantModeEnabled = state.settings.restaurantModeEnabled,
+            onVerifyMasterPassword = onVerifyMasterPassword,
+            onSaveModesWithMasterPassword = onUpdateDeveloperModesWithMasterKey,
+            onDismiss = { showDeveloperDialog = false }
         )
     }
 
@@ -215,6 +232,10 @@ fun SettingsScreen(
                                 nowMillis = nowMillis,
                                 onRenewLicenseClick = { showRenewLicenseDialog = true }
                             )
+                            DeveloperSettingsCard(
+                                settings = state.settings,
+                                onOpenDeveloperClick = { showDeveloperDialog = true }
+                            )
                             AppearanceAndCurrencyCard(
                                 currentTheme = state.settings.themeMode,
                                 currentCurrency = state.settings.currencySymbol,
@@ -282,6 +303,12 @@ fun SettingsScreen(
                         settings = state.settings,
                         nowMillis = nowMillis,
                         onRenewLicenseClick = { showRenewLicenseDialog = true }
+                    )
+                }
+                item {
+                    DeveloperSettingsCard(
+                        settings = state.settings,
+                        onOpenDeveloperClick = { showDeveloperDialog = true }
                     )
                 }
                 item {

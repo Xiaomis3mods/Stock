@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,9 +80,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.PosAccount
+import com.example.data.PosAccountKind
 import com.example.data.ProductEntity
 import com.example.ui.MercaditoUiState
 import com.example.ui.components.EmptyMarketState
+import com.example.ui.components.PosAccountDetailsDialog
+import com.example.ui.components.PosAccountsStrip
 import com.example.ui.theme.MercaditoTokens
 import com.example.util.FormatUtils
 import com.example.util.categoryVisual
@@ -121,12 +126,25 @@ fun PosScreen(
     onSplitTransferChanged: (String) -> Unit = {},
     onCashTenderedChanged: (String) -> Unit = {},
     onOpenPrintMenu: () -> Unit = {},
+    posAccounts: List<PosAccount> = emptyList(),
+    activePosAccountId: String? = null,
+    onSelectPosAccount: (String?) -> Unit = {},
+    onCreatePosAccount: (PosAccountKind) -> Unit = {},
+    onDeletePosAccount: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sym = state.settings.currencySymbol
     val ext = MercaditoTokens.colors
     val isRegisterOpen = state.isCashRegisterOpen
     val activeSession = state.activeCashSession
+    val storeModeEnabled = state.settings.storeModeEnabled
+    val restaurantModeEnabled = state.settings.restaurantModeEnabled
+    val multiAccountEnabled = storeModeEnabled || restaurantModeEnabled
+    val productsById = remember(state.products) { state.products.associateBy { it.id } }
+    val activeAccount = remember(posAccounts, activePosAccountId, multiAccountEnabled) {
+        if (!multiAccountEnabled || activePosAccountId == null) null
+        else posAccounts.firstOrNull { it.id == activePosAccountId }
+    }
     val timeFmt = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.US) }
 
     var showMobileTicketSheet by remember { mutableStateOf(false) }
@@ -134,11 +152,11 @@ fun PosScreen(
     var showCancelSaleDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showOpenRegisterDialog by remember { mutableStateOf(false) }
+    var showAccountDetailDialog by remember { mutableStateOf(false) }
 
-    val cartLines = remember(state.products, cartQuantities) {
-        val byId = state.products.associateBy { it.id }
+    val cartLines = remember(productsById, cartQuantities) {
         cartQuantities.entries.mapNotNull { (id, qty) ->
-            byId[id]?.let { it to qty }
+            productsById[id]?.let { it to qty }
         }
     }
     val rawSubtotal = cartLines.sumOf { (p, q) -> p.salePrice * q }
@@ -230,19 +248,50 @@ fun PosScreen(
         )
     }
 
+    if (showAccountDetailDialog && activeAccount != null) {
+        PosAccountDetailsDialog(
+            account = activeAccount,
+            productsById = productsById,
+            currencySymbol = sym,
+            isAdmin = isAdmin,
+            isRegisterOpen = isRegisterOpen,
+            onDeleteAccount = {
+                onDeletePosAccount(activeAccount.id)
+                showAccountDetailDialog = false
+                showMobileTicketSheet = false
+            },
+            onCheckoutAccount = {
+                showAccountDetailDialog = false
+                showMobileTicketSheet = false
+                onCheckout()
+            },
+            onDismiss = { showAccountDetailDialog = false }
+        )
+    }
+
     if (showCancelSaleDialog) {
+        val targetAcc = activeAccount
         AlertDialog(
             onDismissRequest = { showCancelSaleDialog = false },
-            title = { Text("¿Cancelar venta actual?") },
+            title = {
+                Text(
+                    if (targetAcc != null) "¿Eliminar / cancelar ${targetAcc.name}?"
+                    else "¿Cancelar venta actual?"
+                )
+            },
             text = {
                 Text(
-                    "Se vaciará el ticket con ${cartLines.size} producto(s) (${FormatUtils.currency(finalTotal, sym)}) sin descontar existencias del inventario."
+                    if (targetAcc != null) {
+                        "Se eliminará la cuenta de ${targetAcc.name} (${cartLines.size} producto(s), ${FormatUtils.currency(finalTotal, sym)}) sin descontar existencias del inventario."
+                    } else {
+                        "Se vaciará el ticket con ${cartLines.size} producto(s) (${FormatUtils.currency(finalTotal, sym)}) sin descontar existencias del inventario."
+                    }
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onClearCart()
+                        if (targetAcc != null) onDeletePosAccount(targetAcc.id) else onClearCart()
                         showCancelSaleDialog = false
                         showMobileTicketSheet = false
                     },
@@ -252,7 +301,7 @@ fun PosScreen(
                     ),
                     modifier = Modifier.testTag("confirm_cancel_sale_button")
                 ) {
-                    Text("Cancelar venta")
+                    Text(if (targetAcc != null) "Eliminar cuenta" else "Cancelar venta")
                 }
             },
             dismissButton = {
@@ -375,6 +424,23 @@ fun PosScreen(
                     onCheckout()
                     showMobileTicketSheet = false
                 },
+                activeAccount = activeAccount,
+                accountsStrip = if (multiAccountEnabled) {
+                    {
+                        PosAccountsStrip(
+                            storeModeEnabled = storeModeEnabled,
+                            restaurantModeEnabled = restaurantModeEnabled,
+                            accounts = posAccounts,
+                            activeAccountId = activePosAccountId,
+                            productsById = productsById,
+                            currencySymbol = sym,
+                            compact = true,
+                            onSelectAccount = onSelectPosAccount,
+                            onCreateAccount = onCreatePosAccount
+                        )
+                    }
+                } else null,
+                onConsultAccount = if (activeAccount != null) { { showAccountDetailDialog = true } } else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
@@ -435,6 +501,23 @@ fun PosScreen(
                     onRequestCancel = { showCancelSaleDialog = true },
                     onOpenCashRegister = { showOpenRegisterDialog = true },
                     onCheckout = onCheckout,
+                    activeAccount = activeAccount,
+                    accountsStrip = if (multiAccountEnabled) {
+                        {
+                            PosAccountsStrip(
+                                storeModeEnabled = storeModeEnabled,
+                                restaurantModeEnabled = restaurantModeEnabled,
+                                accounts = posAccounts,
+                                activeAccountId = activePosAccountId,
+                                productsById = productsById,
+                                currencySymbol = sym,
+                                compact = isShortHeight,
+                                onSelectAccount = onSelectPosAccount,
+                                onCreateAccount = onCreatePosAccount
+                            )
+                        }
+                    } else null,
+                    onConsultAccount = if (activeAccount != null) { { showAccountDetailDialog = true } } else null,
                     modifier = Modifier
                         .width(ticketWidth)
                         .fillMaxHeight()
@@ -755,7 +838,21 @@ fun PosScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = ext.cardBorder)
+                if (multiAccountEnabled) {
+                    PosAccountsStrip(
+                        storeModeEnabled = storeModeEnabled,
+                        restaurantModeEnabled = restaurantModeEnabled,
+                        accounts = posAccounts,
+                        activeAccountId = activePosAccountId,
+                        productsById = productsById,
+                        currencySymbol = sym,
+                        compact = true,
+                        onSelectAccount = onSelectPosAccount,
+                        onCreateAccount = onCreatePosAccount
+                    )
+                } else {
+                    HorizontalDivider(color = ext.cardBorder)
+                }
 
                 Column(
                     modifier = Modifier
@@ -821,8 +918,14 @@ fun PosScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = if (cartLines.isEmpty()) "Ticket vacío"
-                                        else "${cartLines.size} prod. (${FormatUtils.quantity(totalUnitsInCart)} u.)",
+                                        text = buildString {
+                                            if (activeAccount != null) {
+                                                append(activeAccount.name)
+                                                append(" · ")
+                                            }
+                                            if (cartLines.isEmpty()) append("Vacío")
+                                            else append("${cartLines.size} prod. (${FormatUtils.quantity(totalUnitsInCart)} u.)")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.86f),
                                         maxLines = 1,
@@ -1260,6 +1363,9 @@ private fun TicketPanelContent(
     onRequestCancel: () -> Unit,
     onOpenCashRegister: () -> Unit,
     onCheckout: () -> Unit,
+    activeAccount: PosAccount? = null,
+    accountsStrip: (@Composable () -> Unit)? = null,
+    onConsultAccount: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = MercaditoTokens.colors
@@ -1273,15 +1379,20 @@ private fun TicketPanelContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
                 Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 Column {
                     Text(
-                        text = "Ticket actual",
+                        text = activeAccount?.name ?: "Ticket actual",
                         style = MaterialTheme.typography.titleSmall,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (note.isNotBlank()) {
                         Text(
@@ -1291,19 +1402,41 @@ private fun TicketPanelContent(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    } else if (activeAccount != null) {
+                        Text(
+                            text = activeAccount.kind.singularLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.8f),
+                            maxLines = 1
+                        )
                     }
                 }
             }
-            if (cartLines.isNotEmpty()) {
-                IconButton(onClick = onRequestCancel) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = "Cancelar venta",
-                        tint = Color.White
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (activeAccount != null && onConsultAccount != null) {
+                    IconButton(
+                        onClick = onConsultAccount,
+                        modifier = Modifier.testTag("pos_consult_account_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Visibility,
+                            contentDescription = "Consultar cuenta",
+                            tint = Color.White
+                        )
+                    }
+                }
+                if (cartLines.isNotEmpty() || activeAccount != null) {
+                    IconButton(onClick = onRequestCancel) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = if (activeAccount != null) "Eliminar cuenta" else "Cancelar venta",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
         }
+        accountsStrip?.invoke()
 
         // Scrollable ticket body: keeps items, payment selector, discount/note, and cancel always accessible
         // even on short landscape phone screens while pinning TOTAL + COBRAR VENTA at the bottom.

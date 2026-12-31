@@ -1335,6 +1335,104 @@ html[data-theme="dark"] .btn-positive { color: #042528; }
   .cash-split-grid { grid-template-columns: 1fr; }
 }
 
+/* ==================== POS MULTI-ACCOUNT STRIP & DEVELOPER MODES ==================== */
+.pos-accounts-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 7px 10px;
+  background: var(--surface-low);
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+.pos-accounts-strip.in-catalog {
+  margin: 0 -2px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.pos-acc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s, transform 0.1s;
+}
+.pos-acc-chip:active { transform: scale(0.96); }
+.pos-acc-chip svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--primary); }
+.pos-acc-chip .pos-acc-amt {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pos-acc-chip.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+.pos-acc-chip.active svg { color: var(--on-primary); }
+.pos-acc-chip.active .pos-acc-amt { color: rgba(255, 255, 255, 0.85); }
+.pos-acc-chip.add-btn {
+  background: var(--primary-container);
+  border-color: rgba(15, 44, 89, 0.35);
+  color: var(--primary);
+}
+.pos-acc-chip.add-btn svg { color: var(--primary); }
+
+.dev-mode-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-low);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.dev-mode-card.on {
+  background: var(--primary-container);
+  border-color: var(--primary);
+}
+.dev-mode-card-body { flex: 1; min-width: 0; }
+.dev-mode-card-title { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 14px; color: var(--ink); }
+.dev-mode-card-desc { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+.dev-switch {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--border-strong, #B8C5D6);
+  flex-shrink: 0;
+  transition: background 0.18s;
+}
+.dev-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: transform 0.18s;
+}
+.dev-mode-card.on .dev-switch { background: var(--primary); }
+.dev-mode-card.on .dev-switch::after { transform: translateX(20px); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

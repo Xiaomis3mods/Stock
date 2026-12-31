@@ -266,6 +266,8 @@ private fun MercaditoApp(
     val posCategory by viewModel.posCategory.collectAsStateWithLifecycle()
     val posSearch by viewModel.posSearch.collectAsStateWithLifecycle()
     val posSortByPrice by viewModel.posSortByPrice.collectAsStateWithLifecycle()
+    val posAccounts by viewModel.posAccounts.collectAsStateWithLifecycle()
+    val activePosAccountId by viewModel.activePosAccountId.collectAsStateWithLifecycle()
 
     val paymentMethod by viewModel.paymentMethod.collectAsStateWithLifecycle()
     val splitCashInput by viewModel.splitCashInput.collectAsStateWithLifecycle()
@@ -676,7 +678,12 @@ private fun MercaditoApp(
                                 onSplitCashChanged = viewModel::onCashSplitAmountChanged,
                                 onSplitTransferChanged = viewModel::onTransferAmountChanged,
                                 onCashTenderedChanged = viewModel::onCashTenderedChanged,
-                                onOpenPrintMenu = { showPosPrintMenu = true }
+                                onOpenPrintMenu = { showPosPrintMenu = true },
+                                posAccounts = posAccounts,
+                                activePosAccountId = activePosAccountId,
+                                onSelectPosAccount = viewModel::selectPosAccount,
+                                onCreatePosAccount = viewModel::createPosAccount,
+                                onDeletePosAccount = viewModel::deletePosAccount
                             )
                             MarketTab.HOME -> HomeScreen(
                                 state = state,
@@ -814,6 +821,8 @@ private fun MercaditoApp(
                                             onResetAllData = viewModel::resetAllData,
                                             onVerifyMasterPassword = viewModel::verifyAdminPassword,
                                             onRenewLicenseWithMasterKey = viewModel::renewLicenseWithMasterKey,
+                                            onRenewLicenseAddDaysWithMasterKey = viewModel::renewLicenseAddDaysWithMasterKey,
+                                            onUpdateDeveloperModesWithMasterKey = viewModel::updateDeveloperModesWithMasterKey,
                                             webServerState = webServerState,
                                             onToggleWebServer = viewModel::setWebServerEnabled,
                                             onRefreshWebServerIp = viewModel::refreshWebServerIp,
